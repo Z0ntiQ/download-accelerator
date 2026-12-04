@@ -45,6 +45,8 @@ class SegmentWorker:
     stop: asyncio.Event
     on_progress: Callable[[int], None]
     max_retries: int = 5
+    # single-chunk fallback: сервер без Range отдаёт 200 и всё тело — это успех
+    full_body: bool = False
     sleep: Callable[[float], Awaitable[Any]] = field(default=asyncio.sleep)
 
     async def run(self) -> None:
@@ -66,23 +68,21 @@ class SegmentWorker:
     async def _attempt(self) -> None:
         """Одна попытка: stream-запрос диапазона, запись по смещению."""
         start = self.chunk.start + self.chunk.done
-        headers = {
-            "Range": f"bytes={start}-{self.chunk.end}",
-            "Accept-Encoding": "identity",
-            "User-Agent": USER_AGENT,
-        }
+        headers = {"Accept-Encoding": "identity", "User-Agent": USER_AGENT}
+        if not self.full_body:
+            headers["Range"] = f"bytes={start}-{self.chunk.end}"
         expected = self.chunk.end - start + 1
         received = 0
         try:
             async with self.client_factory() as client:
                 async with client.stream("GET", self.url, headers=headers) as resp:
-                    if resp.status_code == 200:
+                    if resp.status_code == 200 and not self.full_body:
                         raise WorkerError(
                             f"сервер проигнорировал Range и ответил 200 — "
                             f"кусок {start}-{self.chunk.end} не записан")
                     if resp.status_code == 429 or resp.status_code >= 500:
                         raise _Retryable(f"код {resp.status_code}")
-                    if resp.status_code != 206:
+                    if resp.status_code not in (200, 206):
                         raise WorkerError(f"неожиданный код {resp.status_code}")
                     # Синхронная запись по своему дескриптору — проект ТЗ 3.3,
                     # блокирующие записи по 64 КБ в event loop допустимы (как в aria2).

@@ -135,3 +135,14 @@ async def test_worker_stop_event_breaks_backoff(tmp_path: Path) -> None:
             await _worker(Chunk(0, 999), srv.url, path, stop=stop, sleep=_sleep_then_stop,
                           max_retries=5).run()
         await t
+
+
+async def test_worker_full_body_accepts_200(tmp_path: Path) -> None:
+    """Fallback-режим (full_body): сервер без Range отдаёт 200 и всё тело — успех."""
+    with MockServer(DATA[:1000], ignore_range=True) as srv:
+        path = tmp_path / "full.bin"
+        path.write_bytes(bytearray(1000))
+        chunk = Chunk(0, 999)
+        await _worker(chunk, srv.url, path, full_body=True).run()
+        assert path.read_bytes() == DATA[:1000]
+        assert chunk.done == 1000

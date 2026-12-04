@@ -165,6 +165,8 @@ async def select_protocol(
         return cands[0]
 
     prefix = 0  # валидный префикс файла: максимум из записанного любой пробой
+    with open(file_path, "ab"):  # noqa: ASYNC230 — создать файл под байты пробы
+        pass
     with open(file_path, "r+b") as fh:  # noqa: ASYNC230 — проба до старта воркеров
         results = []
         for cand in cands:
@@ -202,6 +204,7 @@ async def run_download(
     stop: asyncio.Event,
     ui: ProgressTarget,
     max_retries: int = 5,
+    full_body: bool = False,
 ) -> None:
     """Качать очередь кусков с динамическим ростом соединений и периодическим
     сохранением состояния. `ui` — объект с add_worker/advance/stop_worker.
@@ -243,7 +246,8 @@ async def run_download(
                     worker = SegmentWorker(
                         chunk=chunk, url=state.url, file_path=file_path,
                         client_factory=client_factory, stop=stop,
-                        on_progress=_make_progress(worker_id), max_retries=max_retries,
+                        on_progress=_make_progress(worker_id),
+                        max_retries=max_retries, full_body=full_body,
                     )
                     try:
                         await worker.run()

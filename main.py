@@ -1,15 +1,177 @@
-"""Download Accelerator CLI: точка входа и разбор аргументов."""
+"""CLI Download Accelerator.
 
-import typer
+Запуск: python main.py URL [-n N] [--max-workers M] [-o FILE]
+        [--chunk-size BYTES] [--no-probe]
+"""
 
-app = typer.Typer(add_completion=False, help="Ускоренная загрузка файлов по HTTP/HTTPS.")
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import signal
+import sys
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import httpx
+
+from downloader import (
+    FileInfo,
+    GrowthController,
+    preflight,
+    run_download,
+    select_protocol,
+)
+from state import (
+    Chunk,
+    DownloadState,
+    load_state,
+    split_chunks,
+)
+from state import (
+    state_matches as _state_matches,
+)
+from ui import ProgressUI
+from worker import WorkerError
 
 
-@app.command()
-def main() -> None:
-    """Заглушка: реализация появится в Task 7."""
-    raise typer.Exit(0)
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Разобрать аргументы командной строки."""
+    parser = argparse.ArgumentParser(
+        prog="main.py", description="Ускоренное скачивание файлов по HTTP/HTTPS")
+    parser.add_argument("url", help="прямая ссылка на файл")
+    parser.add_argument("-n", "--workers", type=int, default=2,
+                       help="стартовое число соединений (по умолчанию 2)")
+    parser.add_argument("--max-workers", type=int, default=8,
+                       help="предел соединений при росте (по умолчанию 8)")
+    parser.add_argument("-o", "--output", help="имя сохраняемого файла")
+    parser.add_argument("--chunk-size", type=int, default=65536,
+                       help="размер куска в байтах (по умолчанию 65536)")
+    parser.add_argument("--no-probe", action="store_true",
+                       help="пропустить замер протоколов")
+    return parser.parse_args(argv)
+
+
+def resolve_output_name(
+    info: FileInfo, url: str, explicit: str | None
+) -> Path:
+    """Имя файла: явный параметр > Content-Disposition > путь URL > 'download'."""
+    if explicit:
+        return Path(explicit)
+    if info.filename_hint:
+        return Path(info.filename_hint)
+    name = _name_from_url(url)
+    return Path(name)
+
+
+def _name_from_url(url: str) -> str:
+    """Имя из последнего сегмента пути URL без запроса; пусто — 'download'."""
+    parts = urlsplit(url)
+    last = unquote(parts.path.rsplit("/", 1)[-1]).strip()
+    safe = last.replace("/", "").replace("\\", "")
+    return safe or "download"
+
+
+def state_matches(state: DownloadState, info: FileInfo) -> bool:
+    """Resume допустимо, если совпали итоговый URL, ETag и размер."""
+    return _state_matches(state, info.url, info.etag, info.total_size)
+
+
+def _downloaded(state: DownloadState) -> int:
+    """Сумма уже скачанных байт по всем кускам."""
+    return sum(chunk.done for chunk in state.chunks)
+
+
+async def _stream_plain(client: httpx.AsyncClient, url: str, out: Path) -> int:
+    """Загрузка одним потоком без Range (размер неизвестен)."""
+    async with client.stream("GET", url) as resp:
+        resp.raise_for_status()
+        with open(out, "wb") as fh:  # noqa: ASYNC230 — стриминг на диск
+            async for block in resp.aiter_bytes(65536):
+                fh.write(block)
+    print(f"готово: {out}")
+    return 0
+
+
+async def _run(args: argparse.Namespace) -> int:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+        try:
+            info = await preflight(client, args.url)
+        except (httpx.HTTPError, ValueError) as exc:
+            print(f"ошибка разведки: {exc}", file=sys.stderr)
+            return 1
+
+        out = resolve_output_name(info, args.url, args.output)
+        if info.total_size == 0:
+            print("размер неизвестен — качаю одним потоком без докачки")
+            return await _stream_plain(client, info.url, out)
+
+        meta = Path(str(out) + ".meta.json")
+        state: DownloadState | None = None
+        if meta.exists():  # noqa: ASYNC240 — разовая проверка на старте
+            loaded = load_state(meta)
+            if loaded is not None and state_matches(loaded, info):
+                state = loaded
+                print(f"продолжаю: {_downloaded(state)}/{state.total_size}")
+            elif loaded is not None:
+                print("файл на сервере изменился — начинаю заново",
+                      file=sys.stderr)
+                meta.unlink(missing_ok=True)  # noqa: ASYNC240 — разовая чистка на старте
+        if state is None:
+            if not info.accept_ranges:
+                print("сервер не поддерживает Range — один поток",
+                      file=sys.stderr)
+                chunks = [Chunk(0, info.total_size - 1)]
+            else:
+                chunks = split_chunks(info.total_size, args.chunk_size)
+            state = DownloadState(
+                url=info.url, etag=info.etag, last_modified=info.last_modified,
+                total_size=info.total_size, protocol="http/1.1",
+                worker_count=args.workers, chunks=chunks)
+
+        single_full = len(state.chunks) == 1 and state.chunks[0].start == 0
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, stop.set)
+
+        if args.no_probe or single_full:
+            state.protocol = ("h2" if urlsplit(info.url).scheme == "https"
+                              else "http/1.1")
+        else:
+            proto = await select_protocol(info.url, info.total_size, out, state)
+            print(f"протокол: {proto}")
+
+        remaining = state.total_size - _downloaded(state)
+        growth = GrowthController(
+            start_workers=args.workers,
+            max_workers=max(args.max_workers, args.workers))
+        with ProgressUI(remaining) as ui:
+            try:
+                await run_download(state, out, meta, growth, stop, ui,
+                                   full_body=single_full)
+            except WorkerError as exc:
+                print(f"ошибка: {exc}; прогресс сохранён в {meta}",
+                      file=sys.stderr)
+                return 1
+        if stop.is_set():
+            print("остановлено; прогресс сохранён", file=sys.stderr)
+            return 130
+        meta.unlink(missing_ok=True)  # noqa: ASYNC240 — разовая чистка после успеха
+        print(f"готово: {out} ({state.total_size} байт)")
+        return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Точка входа CLI; возвращает код завершения процесса."""
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        return asyncio.run(_run(args))
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":
-    app()
+    sys.exit(main())
