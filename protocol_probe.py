@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
@@ -28,9 +29,17 @@ class ProbeResult:
 
 
 async def _probe_one(
-    url: str, protocol: str, duration: float, http_timeout: float
+    url: str,
+    protocol: str,
+    duration: float,
+    http_timeout: float,
+    sink: Callable[[bytes], None] | None = None,
 ) -> ProbeResult:
-    """Скачать ranged-отрезок не дольше `duration` секунд и посчитать скорость."""
+    """Скачать ranged-отрезок не дольше `duration` секунд и посчитать скорость.
+
+    `sink` (если задан) получает каждый блок байтов — так проба не тратит
+    трафик впустую: байты пишутся в целевой файл.
+    """
     client = httpx.AsyncClient(
         http2=(protocol == "h2"),
         timeout=http_timeout,
@@ -45,6 +54,8 @@ async def _probe_one(
                     return ProbeResult(protocol, ok=False, bytes_per_sec=0.0)
                 async for block in resp.aiter_bytes(64 * 1024):
                     received += len(block)
+                    if sink is not None:
+                        sink(block)
                     if time.monotonic() - started >= duration:
                         break
         elapsed = max(time.monotonic() - started, 1e-6)
@@ -58,11 +69,12 @@ async def probe_protocols_async(
     candidates: tuple[str, ...] = CANDIDATES,
     duration: float = 2.0,
     http_timeout: float = 10.0,
+    sink: Callable[[bytes], None] | None = None,
 ) -> list[ProbeResult]:
     """Замерить каждый кандидат последовательно и вернуть список результатов."""
     results: list[ProbeResult] = []
     for protocol in candidates:
-        results.append(await _probe_one(url, protocol, duration, http_timeout))
+        results.append(await _probe_one(url, protocol, duration, http_timeout, sink))
     return results
 
 

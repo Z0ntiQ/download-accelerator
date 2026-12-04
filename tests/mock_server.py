@@ -29,6 +29,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         range_hdr = self.headers.get("Range")
+        redirect_to: str | None = cfg.get("redirect_to")
+        if redirect_to and self.path == cfg.get("redirect_from", "/file.bin"):
+            self.send_response(302)
+            self.send_header("Location", redirect_to)
+            self.end_headers()
+            return
+        disposition: str | None = cfg.get("disposition")
         if range_hdr and not cfg.get("ignore_range"):
             spec = range_hdr.removeprefix("bytes=")
             start_s, end_s = spec.split("-")
@@ -39,6 +46,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Accept-Ranges", "bytes")
+            if disposition:
+                self.send_header("Content-Disposition", disposition)
             self.end_headers()
             if cfg.get("short_body"):
                 payload = payload[: max(0, len(payload) - cfg["short_body"])]
@@ -48,6 +57,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         if not cfg.get("no_accept_ranges"):
             self.send_header("Accept-Ranges", "bytes")
+        if disposition:
+            self.send_header("Content-Disposition", disposition)
         self.end_headers()
         self.wfile.write(data)
 
