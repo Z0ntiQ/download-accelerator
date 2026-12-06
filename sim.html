@@ -149,7 +149,17 @@ const state = {
   workers: [],          // {id, bytes, speed, segIdx, segBytes}
   nextId: 0,
   lastGrow: 0,
+  resumeBytes: 0,       // готовая часть ДО запуска (докачка)
 };
+
+// докачка: готовая часть = целые сегменты от resumeBytes.
+// Остаток делится на потоки; каждый заполняет свой сегмент независимо.
+// Два соседних полных сегмента сливаются в зелёную реку.
+function resumeDoneSegs(nSeg) {
+  const segUnit = TOTAL / nSeg;
+  if (segUnit <= 0) return 0;
+  return Math.min(nSeg, Math.floor(state.resumeBytes / segUnit));
+}
 
 function addWorker() {
   const id = state.nextId++;
@@ -189,26 +199,29 @@ function tick(now) {
 
   const n = state.workers.length;
   const segCount = Math.max(1, n);          // сегмент = поток
-  const segCap = TOTAL / segCount;          // ёмкость одного сегмента
-  let downloaded = 0, totalSpeed = 0;
 
   // КАЖДЫЙ поток тянет СВОЙ сегмент (поток i -> сегмент i).
-  // Байты копятся в сегменте потока (w.segBytes) и не смешиваются с другими.
+  // Готовая часть (докачка) = целые сегменты, они полны. Остаток делится
+  // на потоки; каждый заполняет свой сегмент независимо.
+  const doneSegs = resumeDoneSegs(state.workers.length);
+  const segUnit = TOTAL / segCount;
+  const remaining = TOTAL - doneSegs * segUnit;
+  const segCap = segCount > 0 && remaining > 0 ? remaining / segCount : 0;
+  let downloaded = 0, totalSpeed = 0;
   state.workers.forEach((w, i) => {
     const add = w.speed * dt;
     w.bytes += add;
     totalSpeed += add;
-    // поток заполняет свой сегмент до ёмкости; дальше — не переливается
     w.segIdx = i;
     w.segBytes = Math.min(segCap, w.segBytes + add);
     downloaded += w.segBytes;
   });
-  downloaded = Math.min(downloaded, TOTAL);
+  downloaded = Math.min(TOTAL, doneSegs * segUnit + downloaded);
 
-  // заполненность сегмента = байты ЕГО потока / ёмкость.
-  // Бар показывает сегменты ПО ОЧЕРЕДИ: сегмент i виден, только когда
-  // все предыдущие полны. Потоки при этом качают параллельно.
+  // заполненность сегмента: готовые (doneSegs) — полны; остальные = байты
+  // своего потока / segCap. Бар раскрывает сегменты по очереди.
   const fillsArr = state.workers.map((w, i) => {
+    if (i < doneSegs) return 1;
     let prevFull = true;
     for (let j = 0; j < i; j++) {
       if ((state.workers[j].segBytes) < segCap) { prevFull = false; break; }
@@ -273,6 +286,8 @@ function tick(now) {
 }
 
 addWorker(); addWorker();
+// докачка: 46% файла уже скачано — готовая часть = целые сегменты
+state.resumeBytes = Math.round(TOTAL * 0.46);
 requestAnimationFrame(tick);
 </script>
 </body>
