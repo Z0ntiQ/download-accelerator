@@ -28,7 +28,6 @@ from rich.text import Text
 _WINDOW_S = 1.0          # окно замера скорости
 _SHIMMER_HZ = 0.25       # частота бегущего блика (циклов/с) — медленный ход
 _HEAD = 3                # длина светящейся головы лазера
-_SEG_MIN_W = 4           # минимальная ширина сегмента (бар + разделитель)
 _WORKER_LINE_W = 32      # длина тонкой линии потока
 
 # Уникальный цвет каждого потока: (тело линии, яркая голова/блик).
@@ -120,29 +119,12 @@ def _laser_text(
 
 # ---------- сегментный бар ----------
 
-def _segment_fills(chunks: Sequence[Any], n_seg: int) -> list[float]:
-    """Заполнение долей: куски делятся на `n_seg` групп, доля = sum(done)/sum(size).
-
-    Куски contiguous, поэтому группы — тоже contiguous диапазоны байт файла.
-    """
-    if not chunks or n_seg <= 0:
-        return []
-    total = len(chunks)
-    fills: list[float] = []
-    for i in range(n_seg):
-        lo = i * total // n_seg
-        hi = (i + 1) * total // n_seg
-        group = chunks[lo:hi]
-        size = sum(c.end - c.start + 1 for c in group)
-        done = sum(min(c.done, c.end - c.start + 1) for c in group)
-        fills.append(done / size if size else 0.0)
-    return fills
-
-
 def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
-    """Сегментный бар: мини-лазеры долей, соединённые тусклыми `│`.
+    """Рамка, поделённая на сегменты — по одному на каждый поток.
 
-    Число сегментов уже выбрано вызывающей стороной; здесь только разметка.
+    Сегмент = доля файла. Полный сегмент — сплошной зелёный; соседние
+    полные сливаются в один зелёный столбец. Заполняющийся сегмент —
+    анимированный лазер (голова светится, блик бежит). Пустой — тусклый.
     """
     n = len(fills)
     if n == 0 or width < 4:
@@ -156,11 +138,18 @@ def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
     text = Text()
     for i, fill in enumerate(fills):
         if i:
-            text.append("│", style="grey35")
-        # каскадный блик: у соседних сегментов сдвинутая фаза
-        text.append_text(_laser_text(
-            fill, seg_w, phase + i * 0.13,
-            head="bold bright_white", shimmer="bold white"))
+            if fills[i - 1] >= 1.0 and fill >= 1.0:
+                text.append("█", style="bold green1")   # слилось в столбец
+            else:
+                text.append("│", style="grey35")
+        if fill >= 1.0:
+            text.append("█" * seg_w, style="bold green1")    # сплошной зелёный
+        elif fill <= 0.0:
+            text.append("░" * seg_w, style="grey30")         # тусклый пустой
+        else:
+            text.append_text(_laser_text(                    # анимация загрузки
+                fill, seg_w, phase + i * 0.13,
+                head="bold bright_white", shimmer="bold white"))
     return text
 
 
@@ -255,12 +244,16 @@ class DownloadDisplay:
         return row
 
     def _bar_row(self, options: ConsoleOptions) -> Text:
-        """Сегментный бар на всю ширину окна."""
+        """Рамка делится на сегменты по числу живых потоков; каждый сегмент —
+        доля файла и заполняется по общему прогрессу загрузки."""
         s = self._s
         width = max(8, (options.max_width or 80) - 2)
-        n_seg = max(1, min(len(s.chunks) or 1, width // _SEG_MIN_W))
-        fills = _segment_fills(s.chunks, n_seg) if s.chunks else [
-            s.downloaded / s.total if s.total else 0.0]
+        n_seg = max(1, len(s.worker_order))
+        progress = s.downloaded / s.total if s.total else 0.0
+        fills = [
+            max(0.0, min(1.0, (progress - i / n_seg) * n_seg))
+            for i in range(n_seg)
+        ]
         return _segmented_bar(fills, width, now_phase())
 
     def _speed_row(self) -> Text:
