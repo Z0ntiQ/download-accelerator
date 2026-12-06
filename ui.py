@@ -254,10 +254,11 @@ class DownloadDisplay:
     def _bar_row(self, options: ConsoleOptions) -> Text:
         """Рамка делится на сегменты по числу живых потоков.
 
-        Сегменты заполняются СТРОГО ПО ОЧЕРЕДИ: первый сегмент от 0 до 100%,
-        потом стартует второй и склеивается с первым, и так далее. Полная
-        мера — скачанные байты (`downloaded`), разложенные по сегментам
-        слева направо. Соседние полные сегменты сливаются в зелёную линию.
+        Сегмент = свой поток и крашен в цвет этого потока. Сегмент i
+        заполняется байтами потока i (`worker_order[i]`). Потоки качают
+        параллельно, но бар РАСКРЫВАЕТ сегменты по очереди: сегмент i
+        виден, только когда все предыдущие полны. Два соседних полных
+        сегмента сливаются в зелёную линию.
         """
         s = self._s
         width = max(8, (options.max_width or 80) - 2)
@@ -266,16 +267,19 @@ class DownloadDisplay:
         if share <= 0:
             fills = [0.0] * n_seg
         else:
-            full = int(s.downloaded // share)   # сколько сегментов закрыто целиком
-            rem = s.downloaded - full * share   # остаток внутри текущего
+            # байты каждого потока — его сегмент
+            seg_bytes = [s.worker_bytes.get(wid, 0) for wid in s.worker_order]
             fills = []
             for i in range(n_seg):
-                if i < full:
-                    fills.append(1.0)
-                elif i == full:
-                    fills.append(min(1.0, rem / share))
-                else:
+                if i >= len(seg_bytes):      # потоков нет — пустой сегмент
                     fills.append(0.0)
+                    continue
+                # очередь: сегмент i виден, когда все предыдущие полны
+                prev_full = all(b >= share for b in seg_bytes[:i])
+                fills.append(
+                    0.0 if not prev_full
+                    else min(1.0, seg_bytes[i] / share)
+                )
         return _segmented_bar(fills, width, now_phase())
 
     def _speed_row(self) -> Text:
