@@ -135,21 +135,22 @@ def _segmented_bar(
     n = len(fills)
     if width < 4:
         return _laser_text(0.0, width, phase)
-    # готовая зона — левая часть, пропорционально done_frac
+    # сегментам даём минимум 2 символа; готовая зона режется, чтобы все
+    # потоки влезли (иначе при большой готовой части сегменты пропадают)
+    sep_w = 1
+    seg_w = 2
+    segs_total = seg_w * n + sep_w * max(0, n - 1)
     done_w = int(round(done_frac * width))
-    done_w = max(0, min(done_w, width - 2))
+    done_w = max(0, min(done_w, width - segs_total))
     text = Text()
     if done_w > 0:
         text.append("█" * done_w, style="bold green1")
     rest_w = width - done_w
-    if n == 0 or rest_w < 4:
+    if n == 0 or rest_w < seg_w:
         return text
-    sep_w = 1
-    seg_w = (rest_w - sep_w * (n - 1)) // n
-    if seg_w < 2:  # не влезает — режем число сегментов
-        seg_w = 2
-        n = max(1, (rest_w + sep_w) // (seg_w + sep_w))
-        fills = fills[:n]
+    # если места хватает — сегменты шире пропорции
+    if rest_w >= segs_total:
+        seg_w = (rest_w - sep_w * (n - 1)) // n
     for i, fill in enumerate(fills):
         col_body, col_bright = _WORKER_COLORS[i % len(_WORKER_COLORS)]
         if i:
