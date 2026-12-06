@@ -22,7 +22,7 @@ def test_ui_advance_tracks_totals() -> None:
     assert ui.downloaded == 1000
     output = console.file.getvalue()
     assert "файл" in output
-    assert "поток 0" in output
+    assert "P 0" in output
 
 
 def test_ui_add_stop_worker_no_crash() -> None:

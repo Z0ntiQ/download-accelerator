@@ -65,11 +65,15 @@ class RateLimiter:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
         window_s: float = 1.0,
+        default_percent: float | None = None,
     ) -> None:
         if rate is not None and rate <= 0:
             raise ValueError("rate должен быть больше нуля или None")
         self.rate = rate
         self.reference = reference
+        # процентный лимит по умолчанию: применяется, как только замерена
+        # база 100% (иначе базы нет и лимит не от чего считать)
+        self.default_percent = default_percent
         self._clock = clock
         self._sleep = sleep
         self._window_s = window_s
@@ -88,6 +92,11 @@ class RateLimiter:
                 measured = self._win_bytes / win
                 if self.rate is None:
                     self.reference = measured  # оценка 100% при снятом лимите
+                    # дефолтный процентный лимит — как только есть база
+                    if (self.default_percent is not None
+                            and self.default_percent < 100):
+                        self.rate = (
+                            self.reference * self.default_percent / 100.0)
                 self._win_bytes = 0
                 self._win_start = now
             if self.rate is not None:

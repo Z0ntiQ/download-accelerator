@@ -321,7 +321,7 @@ class DownloadDisplay:
             speed = worker_speeds.get(wid, 0.0)
             share = speed / peak if peak > 0 else 0.0
             col_body, col_bright = _WORKER_COLORS[idx % len(_WORKER_COLORS)]
-            body.append(f"поток {wid} ", style=f"bold {col_bright}")
+            body.append(f"P {wid} ", style=f"bold {col_bright}")
             # тонкая линия: свой цвет потока, заполнение `━`, пустое `─`
             body.append_text(_laser_text(
                 share, _WORKER_LINE_W, now_phase() + idx * 0.2,
@@ -332,7 +332,7 @@ class DownloadDisplay:
                 f"  {fmt_bytes(s.worker_bytes.get(wid, 0))}"
                 f"  {fmt_speed(speed)}",
                 style="white")
-        return Panel(body, title="потоки", border_style="grey37",
+        return Panel(body, title="P", border_style="grey37",
                      title_align="left", expand=False, padding=(0, 1))
 
 

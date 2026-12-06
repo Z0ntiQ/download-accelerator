@@ -208,7 +208,9 @@ async def _run(args: argparse.Namespace, ctrl: _LimitCtrl) -> int:
         growth = GrowthController(
             start_workers=args.workers,
             max_workers=max(args.max_workers, args.workers))
-        limiter = RateLimiter(args.rate_limit)  # rate=None → 100% со старта
+        limiter = RateLimiter(args.rate_limit, default_percent=97)
+        # rate=None → 100% со старта; дефолтный лимит 97% включится,
+        # как только RateLimiter замерит базу 100% по фактической скорости
 
         # бар показывает прогресс ВСЕГО файла; downloaded стартует с offset
         # докачки, чтобы на продолжении не было «0%» при готовых 40%.
