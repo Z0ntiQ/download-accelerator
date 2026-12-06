@@ -30,9 +30,6 @@ from state import (
     load_state,
     split_chunks,
 )
-from state import (
-    state_matches as _state_matches,
-)
 from ui import ProgressUI
 from worker import WorkerError
 
@@ -76,9 +73,21 @@ def _name_from_url(url: str) -> str:
     return safe or "download"
 
 
+def _url_path(url: str) -> str:
+    """Путь URL без query и fragment — стабильная часть адреса файла."""
+    return urlsplit(url).path
+
+
 def state_matches(state: DownloadState, info: FileInfo) -> bool:
-    """Resume допустимо, если совпали итоговый URL, ETag и размер."""
-    return _state_matches(state, info.url, info.etag, info.total_size)
+    """Resume допустимо при совпадении пути URL, ETag и размера.
+
+    Сравнение идёт по пути без query: HF-CDN подписывает адрес (Expires,
+    Signature, Policy), подпись меняется каждый прогон и рвала бы докачку.
+    Путь (content-hash + имя файла), ETag (sha256) и размер стабильны.
+    """
+    return (_url_path(state.url) == _url_path(info.url)
+            and state.etag == info.etag
+            and state.total_size == info.total_size)
 
 
 def _downloaded(state: DownloadState) -> int:

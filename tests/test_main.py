@@ -88,6 +88,19 @@ def test_state_matches_rejects_changed_url_or_size() -> None:
     assert state_matches(state, _info(total_size=200)) is False
 
 
+def test_state_matches_ignores_url_query() -> None:
+    """Подпись CDN (query) меняется между прогонами — путь + etag + size решают."""
+    state = _state("https://cdn.example.com/x/file.bin?sig=A", 100, '"E1"', 10)
+    info = _info(url="https://cdn.example.com/x/file.bin?sig=B&exp=9")
+    assert state_matches(state, info) is True
+
+
+def test_state_matches_rejects_different_path() -> None:
+    state = _state("https://cdn.example.com/x/file.bin?sig=A", 100, '"E1"', 10)
+    info = _info(url="https://cdn.example.com/x/other.bin?sig=B")
+    assert state_matches(state, info) is False
+
+
 def test_main_end_to_end(tmp_path: Path) -> None:
     with MockServer(DATA) as srv:
         out = tmp_path / "out.bin"
