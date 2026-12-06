@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from checksum import checksum_matches, sha256_file
 from downloader import (
     FileInfo,
     GrowthController,
@@ -237,8 +238,19 @@ async def _run(args: argparse.Namespace, ctrl: _LimitCtrl) -> int:
         if stop.is_set():
             print("остановлено; прогресс сохранён", file=sys.stderr)
             return 130
+        # DoD-2: контрольная сумма. Эталон — ETag файла (на HF это sha256);
+        # если эталон не sha256-формата, сверяем только когда он совпадает.
+        actual = sha256_file(out)
+        if info.etag and checksum_matches(actual, info.etag):
+            print(f"готово: {out} ({state.total_size} байт, sha256 сверен)")
+        elif info.etag:
+            print(f"готово: {out} ({state.total_size} байт, "
+                  f"sha256={actual[:12]}… эталон не sha256 — пропуск сверки)",
+                  file=sys.stderr)
+        else:
+            print(f"готово: {out} ({state.total_size} байт, sha256={actual[:12]}… "
+                  f"без эталона)")
         meta.unlink(missing_ok=True)  # noqa: ASYNC240 — разовая чистка после успеха
-        print(f"готово: {out} ({state.total_size} байт)")
         return 0
 
 

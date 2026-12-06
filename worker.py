@@ -51,6 +51,9 @@ class SegmentWorker:
     # общий ограничитель скорости; None — без лимита
     limiter: RateLimiter | None = None
     sleep: Callable[[float], Awaitable[Any]] = field(default=asyncio.sleep)
+    # End-Game: добор хвоста куска с этой позиции (иначе — с chunk.done).
+    # Позволяет свободному воркеру продолжить хвост активного куска.
+    tail_offset: int | None = None
 
     async def run(self) -> None:
         """Качать кусок до успеха или исчерпания попыток."""
@@ -70,7 +73,11 @@ class SegmentWorker:
 
     async def _attempt(self) -> None:
         """Одна попытка: stream-запрос диапазона, запись по смещению."""
-        start = self.chunk.start + self.chunk.done
+        # End-Game: добор хвоста с явной позиции tail_offset; иначе — с done
+        if self.tail_offset is not None:
+            start = max(self.tail_offset, self.chunk.start + self.chunk.done)
+        else:
+            start = self.chunk.start + self.chunk.done
         headers = {"Accept-Encoding": "identity", "User-Agent": USER_AGENT}
         if not self.full_body:
             headers["Range"] = f"bytes={start}-{self.chunk.end}"

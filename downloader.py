@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -221,6 +222,12 @@ async def run_download(
         if chunk.remaining > 0:
             queue.put_nowait(chunk)
 
+    # End-Game: активные куски и их хвосты. Свободный воркер подхватывает
+    # хвост активного куска с позиции current_offset — добор без простоя.
+    active_chunks: list[Chunk] = []
+    tails: dict[int, int] = {}  # id(chunk) -> текущий offset хвоста
+    tail_lock = asyncio.Lock()
+
     http2 = state.protocol == "h2"
 
     def client_factory() -> httpx.AsyncClient:
@@ -241,16 +248,22 @@ async def run_download(
             nonlocal active
             try:
                 while not stop.is_set():
+                    # сначала обычная очередь кусков
                     try:
                         chunk = queue.get_nowait()
+                        if chunk not in active_chunks:
+                            active_chunks.append(chunk)
                     except asyncio.QueueEmpty:
-                        return
+                        # End-Game: подхватить хвост активного куска
+                        chunk = await _take_tail()
+                        if chunk is None:
+                            return
                     worker = SegmentWorker(
                         chunk=chunk, url=state.url, file_path=file_path,
                         client_factory=client_factory, stop=stop,
                         on_progress=_make_progress(worker_id),
                         max_retries=max_retries, full_body=full_body,
-                        limiter=limiter,
+                        limiter=limiter, tail_offset=_tail_offset(chunk),
                     )
                     try:
                         await worker.run()
@@ -258,6 +271,9 @@ async def run_download(
                         error.append(exc)
                         stop.set()
                         return
+                    finally:
+                        with contextlib.suppress(ValueError):
+                            active_chunks.remove(chunk)
             finally:
                 ui.stop_worker(worker_id)
                 active -= 1
@@ -265,6 +281,28 @@ async def run_download(
                     all_done.set()
 
         tasks.add(asyncio.create_task(loop()))
+
+    def _tail_offset(chunk: Chunk) -> int:
+        """Текущий offset хвоста куска (для End-Game добора)."""
+        return tails.get(id(chunk), chunk.start + chunk.done)
+
+    async def _take_tail() -> Chunk | None:
+        """End-Game: выбрать активный кусок с самым большим offset хвоста."""
+        async with tail_lock:
+            best: Chunk | None = None
+            best_off = -1
+            for ch in active_chunks:
+                off = tails.get(id(ch), ch.start + ch.done)
+                if off > best_off and ch.remaining > 0:
+                    best, best_off = ch, off
+            if best is not None:
+                # второй воркер на этот хвост — offset уже занят первым
+                tails[id(best)] = best_end_of(best)
+            return best
+
+    def best_end_of(chunk: Chunk) -> int:
+        """Куда сдвинуть offset хвоста: до конца куска."""
+        return chunk.end + 1
 
     def _make_progress(worker_id: int) -> Callable[[int], None]:
         def on_progress(n: int) -> None:
