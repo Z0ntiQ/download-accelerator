@@ -124,6 +124,8 @@
 
 <script>
 const TOTAL = 44_911_526_656;            // 44.9 GB
+const SIM_SCALE = 6;                     // ускорение времени: гигабитная гонка ~1.5 мин
+const GIGABIT = 125e6;                   // 1 Гбит/с в байтах/с — потолок скорости потока
 const COLORS = [
   ["#ef4444", "#f87171"], ["#fb923c", "#fbbf24"], ["#facc15", "#fde047"],
   ["#22c55e", "#4ade80"], ["#06b6d4", "#22d3ee"], ["#3b82f6", "#60a5fa"],
@@ -151,7 +153,7 @@ const state = {
 
 function addWorker() {
   const id = state.nextId++;
-  state.workers.push({ id, bytes: 0, speed: (0.8 + Math.random() * 2.4) * 1e6 });
+  state.workers.push({ id, bytes: 0, speed: GIGABIT * (0.55 + Math.random() * 0.45) });
   renderWorkerRows();
 }
 
@@ -172,11 +174,11 @@ function renderWorkerRows() {
 
 let lastT = performance.now();
 function tick(now) {
-  const dt = Math.min(0.1, (now - lastT) / 1000);
+  const dt = Math.min(0.1, (now - lastT) / 1000) * SIM_SCALE;
   lastT = now;
 
-  // рост числа потоков: старт 2, +1 каждые ~4 c до 8
-  if (state.workers.length < 8 && now - state.lastGrow > 4000) {
+  // рост числа потоков: старт 2, +1 каждые ~2 c до 8
+  if (state.workers.length < 8 && now - state.lastGrow > 2000) {
     addWorker();
     state.lastGrow = now;
   }
