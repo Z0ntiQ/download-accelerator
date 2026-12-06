@@ -58,6 +58,10 @@ class ProgressUI:
         if task_id is not None:
             self._progress.remove_task(task_id)
 
+    def set_limit(self, text: str) -> None:
+        """Показать текущий лимит скорости в описании общего бара."""
+        self._progress.update(self._total_task, description=f"файл · {text}")
+
     def __enter__(self) -> Self:
         self._progress.start()
         return self

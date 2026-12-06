@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ratelimit import RateLimiter
+from ratelimit import RateLimiter, format_rate, parse_limit_command
 
 
 @pytest.mark.asyncio
@@ -61,5 +61,74 @@ def test_rate_limiter_rejects_nonpositive() -> None:
         RateLimiter(rate=-5.0)
 
 
+def test_parse_percent() -> None:
+    assert parse_limit_command("50%") == ("percent", 50.0)
+    assert parse_limit_command("100%") == ("percent", 100.0)
+    assert parse_limit_command("off") == ("percent", 100.0)
+    assert parse_limit_command("0") == ("percent", 100.0)
+    assert parse_limit_command(" 25% ") == ("percent", 25.0)
+
+
+def test_parse_rate() -> None:
+    assert parse_limit_command("5") == ("rate", 5e6)       # число = МБ/с
+    assert parse_limit_command("5MB") == ("rate", 5e6)
+    assert parse_limit_command("500KB") == ("rate", 5e5)
+    assert parse_limit_command("5mb/s") == ("rate", 5e6)
+    assert parse_limit_command("1.5") == ("rate", 1.5e6)
+
+
+def test_parse_garbage() -> None:
+    assert parse_limit_command("") is None
+    assert parse_limit_command("abc") is None
+    assert parse_limit_command("50%%") is None
+
+
+def test_describe() -> None:
+    assert RateLimiter().describe() == "100%"
+    assert RateLimiter(rate=5e6, reference=10e6).describe() == "50% · 5.0 MB/s"
+    assert format_rate(5e6) == "5.0 MB/s"
+    assert format_rate(5e5) == "500 KB/s"
+
+
+@pytest.mark.asyncio
+async def test_set_percent_uses_reference() -> None:
+    rl = RateLimiter(reference=10e6)          # 100% = 10 MB/s
+    rl.set_percent(50)
+    assert rl.rate == pytest.approx(5e6)
+    assert rl.percent == 50
+
+
+@pytest.mark.asyncio
+async def test_set_percent_100_removes_limit() -> None:
+    rl = RateLimiter(rate=5e6, reference=10e6)
+    rl.set_percent(100)
+    assert rl.rate is None
+    assert rl.percent == 100
+
+
+@pytest.mark.asyncio
+async def test_set_percent_without_reference_stays_uncapped() -> None:
+    rl = RateLimiter()                        # нет базы — 50% не от чего
+    rl.set_percent(50)
+    assert rl.rate is None
+    assert rl.percent == 100
+
+
+@pytest.mark.asyncio
+async def test_reference_estimated_while_uncapped() -> None:
+    clock = [0.0]
+
+    async def fake_sleep(d: float) -> None:
+        clock[0] += d
+
+    rl = RateLimiter(clock=lambda: clock[0], sleep=fake_sleep, window_s=1.0)
+    assert rl.rate is None                    # старт без лимита = 100%
+    await rl.acquire(5_000_000)               # 5 MB на t=0
+    clock[0] = 1.0                            # прошло окно 1 с
+    await rl.acquire(5_000_000)               # 10 MB / 1 с = 10 MB/s → база
+    assert rl.reference == pytest.approx(10e6)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+

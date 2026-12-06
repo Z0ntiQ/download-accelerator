@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -24,7 +25,7 @@ from downloader import (
     run_download,
     select_protocol,
 )
-from ratelimit import RateLimiter
+from ratelimit import RateLimiter, parse_limit_command
 from state import (
     Chunk,
     DownloadState,
@@ -109,7 +110,48 @@ async def _stream_plain(client: httpx.AsyncClient, url: str, out: Path) -> int:
     return 0
 
 
-async def _run(args: argparse.Namespace) -> int:
+def _apply_limit_command(line: str, limiter: RateLimiter, ui: ProgressUI) -> None:
+    """Разобрать команду лимита из stdin и применить; None — пропуск."""
+    cmd = parse_limit_command(line)
+    if cmd is None:
+        return
+    kind, val = cmd
+    if kind == "percent":
+        limiter.set_percent(val)
+    else:
+        limiter.set_rate(val)
+    ui.set_limit(limiter.describe())
+
+
+class _LimitCtrl:
+    """Состояние живого лимита: текущий loop/limiter/ui + диспетч stdin.
+
+    Один процессный поток читает stdin и диспетчит в ТЕКУЩИЙ loop/limiter/ui.
+    _run выставляет их на время качания и снимает в finally — при retry
+    команда не попадает в протухший лимитер.
+    """
+
+    def __init__(self) -> None:
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.limiter: RateLimiter | None = None
+        self.ui: ProgressUI | None = None
+
+    def dispatch(self, line: str) -> None:
+        loop, limiter, ui = self.loop, self.limiter, self.ui
+        if loop and limiter and ui:
+            loop.call_soon_threadsafe(_apply_limit_command, line, limiter, ui)
+
+
+def _stdin_watcher(ctrl: _LimitCtrl) -> None:
+    """Поток процесса: команды лимита из stdin → диспетч в текущий loop."""
+    try:
+        for line in sys.stdin:
+            ctrl.dispatch(line)
+    except (ValueError, OSError):
+        pass
+
+
+async def _run(args: argparse.Namespace, ctrl: _LimitCtrl) -> int:
     async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
         try:
             info = await preflight(client, args.url)
@@ -163,9 +205,13 @@ async def _run(args: argparse.Namespace) -> int:
         growth = GrowthController(
             start_workers=args.workers,
             max_workers=max(args.max_workers, args.workers))
-        limiter = RateLimiter(args.rate_limit) if args.rate_limit else None
+        limiter = RateLimiter(args.rate_limit)  # rate=None → 100% со старта
 
         with ProgressUI(remaining) as ui:
+            ui.set_limit(limiter.describe())
+            ctrl.loop = loop
+            ctrl.limiter = limiter
+            ctrl.ui = ui
             try:
                 await run_download(state, out, meta, growth, stop, ui,
                                    full_body=single_full, limiter=limiter)
@@ -173,6 +219,10 @@ async def _run(args: argparse.Namespace) -> int:
                 print(f"ошибка: {exc}; прогресс сохранён в {meta}",
                       file=sys.stderr)
                 return 1
+            finally:
+                ctrl.loop = None
+                ctrl.limiter = None
+                ctrl.ui = None
         if stop.is_set():
             print("остановлено; прогресс сохранён", file=sys.stderr)
             return 130
@@ -192,10 +242,13 @@ def main(argv: list[str] | None = None) -> int:
     Коды 0 (успех) и 130 (остановлено) не повторяются.
     """
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    ctrl = _LimitCtrl()
+    watcher = threading.Thread(target=_stdin_watcher, args=(ctrl,), daemon=True)
+    watcher.start()
     attempt = 0
     while True:
         try:
-            rc = asyncio.run(_run(args))
+            rc = asyncio.run(_run(args, ctrl))
         except KeyboardInterrupt:
             return 130
         if rc != 1 or attempt >= args.retries:
