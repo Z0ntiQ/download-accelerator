@@ -66,6 +66,7 @@ class RateLimiter:
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
         window_s: float = 1.0,
         default_percent: float | None = None,
+        warmup_windows: int = 3,
     ) -> None:
         if rate is not None and rate <= 0:
             raise ValueError("rate должен быть больше нуля или None")
@@ -78,6 +79,9 @@ class RateLimiter:
         # Нужен, чтобы потолок ПЕРЕСЧИТЫВАЛСЯ от новой пиковой базы, а не
         # застревал на старой заниженной.
         self._percent: float | None = None
+        # разгон: сколько окон копить пик БЕЗ потолка, прежде чем включить
+        # дефолтный лимит. Первое окно — разгон докачки, оно занижает базу.
+        self._warmup = warmup_windows
         self._clock = clock
         self._sleep = sleep
         self._window_s = window_s
@@ -94,13 +98,16 @@ class RateLimiter:
             win = now - self._win_start
             if win >= self._window_s:
                 measured = self._win_bytes / win
+                self._win_bytes = 0
+                self._win_start = now
                 if self.rate is None:
-                    # база 100% = пиковая скорость, а не первое окно: первое
-                    # окно — это разгон докачки, оно занижает базу и режет
-                    # потолок. Копим максимум наблюдаемой скорости.
+                    # разгон: копить пик БЕЗ потолка. Первое окно — разгон
+                    # докачки, занижает базу; потолок включим после разгона,
+                    # чтобы 97% считалось от настоящего пика.
                     self.reference = max(self.reference or 0.0, measured)
-                    # дефолтный процентный лимит — как только есть база
-                    if (self.default_percent is not None
+                    self._warmup -= 1
+                    if (self._warmup <= 0
+                            and self.default_percent is not None
                             and self.default_percent < 100):
                         self._percent = self.default_percent
                         self.rate = (
@@ -113,8 +120,6 @@ class RateLimiter:
                     if (self._percent is not None and self._percent < 100
                             and self.reference):
                         self.rate = self.reference * self._percent / 100.0
-                self._win_bytes = 0
-                self._win_start = now
             if self.rate is not None:
                 start = max(now, self._next)
                 self._next = start + n / self.rate
