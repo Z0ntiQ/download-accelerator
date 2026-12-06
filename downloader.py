@@ -287,12 +287,19 @@ async def run_download(
         return tails.get(id(chunk), chunk.start + chunk.done)
 
     async def _take_tail() -> Chunk | None:
-        """End-Game: выбрать активный кусок с самым большим offset хвоста."""
+        """End-Game: выбрать активный кусок с самым большим offset хвоста.
+
+        Пропуск куска, у которого хвост уже исчерпан (offset >= end+1) —
+        иначе Range уходит за конец куска и сервер отвечает 400.
+        """
         async with tail_lock:
             best: Chunk | None = None
             best_off = -1
             for ch in active_chunks:
                 off = tails.get(id(ch), ch.start + ch.done)
+                # хвост исчерпан — этот кусок не для добора
+                if off >= ch.end + 1:
+                    continue
                 if off > best_off and ch.remaining > 0:
                     best, best_off = ch, off
             if best is not None:
