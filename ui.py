@@ -122,10 +122,11 @@ def _laser_text(
 def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
     """Рамка, поделённая на сегменты — по одному на каждый поток.
 
-    Сегмент = доля файла; число сегментов всегда равно числу живых потоков.
-    Полный сегмент — сплошной зелёный. Заполняющийся — анимированный лазер
-    (голова светится, блик бежит). Пустой — тусклый. Разделители `│` видны
-    всегда, сегмент не прячется за соседом.
+    Сегмент = свой поток и крашен в цвет этого потока. Полный сегмент без
+    полного соседа — сплошной свой цвет. Когда соседние полные сегменты
+    соединяются, они сливаются в общий зелёный — растёт глобальная линия
+    загрузки. Заполняющийся сегмент — анимированный лазер цвета потока.
+    Пустой — тусклый. Разделители `│` видны, сегмент не прячется за соседом.
     """
     n = len(fills)
     if n == 0 or width < 4:
@@ -138,15 +139,24 @@ def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
         fills = fills[:n]
     text = Text()
     for i, fill in enumerate(fills):
+        col_body, col_bright = _WORKER_COLORS[i % len(_WORKER_COLORS)]
         if i:
-            text.append("│", style="grey35")   # разделитель всегда виден
+            # разделитель зеленеет, когда оба соседних сегмента полны
+            merged_div = fills[i - 1] >= 1.0 and fill >= 1.0
+            text.append("█" if merged_div else "│",
+                        style="bold green1" if merged_div else "grey35")
+        left_full = i > 0 and fills[i - 1] >= 1.0
+        right_full = i < n - 1 and fills[i + 1] >= 1.0
         if fill >= 1.0:
-            text.append("█" * seg_w, style="bold green1")    # сплошной зелёный
+            merged = left_full or right_full
+            text.append("█" * seg_w,
+                        style="bold green1" if merged else f"bold {col_body}")
         elif fill <= 0.0:
             text.append("░" * seg_w, style="grey30")         # тусклый пустой
         else:
             text.append_text(_laser_text(                    # анимация загрузки
                 fill, seg_w, phase + i * 0.13,
+                body=col_body, bright=col_bright,
                 head="bold bright_white", shimmer="bold white"))
     return text
 
@@ -242,15 +252,20 @@ class DownloadDisplay:
         return row
 
     def _bar_row(self, options: ConsoleOptions) -> Text:
-        """Рамка делится на сегменты по числу живых потоков; каждый сегмент —
-        доля файла и заполняется по общему прогрессу загрузки."""
+        """Рамка делится на сегменты по числу живых потоков.
+
+        Сегмент = свой поток: заполняется по байтам, которые скачал именно
+        этот поток (его доля файла). Потоки работают параллельно — и все
+        сегменты растут одновременно, а не по очереди.
+        """
         s = self._s
         width = max(8, (options.max_width or 80) - 2)
         n_seg = max(1, len(s.worker_order))
-        progress = s.downloaded / s.total if s.total else 0.0
+        share = s.total / n_seg if s.total else 0  # доля файла на поток
         fills = [
-            max(0.0, min(1.0, (progress - i / n_seg) * n_seg))
-            for i in range(n_seg)
+            max(0.0, min(1.0, s.worker_bytes.get(wid, 0) / share))
+            if share else 0.0
+            for wid in s.worker_order
         ]
         return _segmented_bar(fills, width, now_phase())
 

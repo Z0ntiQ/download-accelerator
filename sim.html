@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>симуляция загрузки</title>
+<style>
+  :root {
+    --mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+  .dl {
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--foreground, #d6deeb);
+    padding: 6px 0;
+    max-width: 760px;
+  }
+  .stats { white-space: pre; font-weight: 600; }
+  .stats .pct { color: #22c55e; }
+  .stats .size { color: #22d3ee; }
+  .stats .spd { color: #eab308; }
+  .stats .eta { color: #c084fc; }
+
+  /* сегментный бар */
+  .bar {
+    display: flex;
+    gap: 0;
+    margin: 6px 0;
+    height: 18px;
+    border: 1px solid var(--border, #333);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .seg {
+    position: relative;
+    flex: 1 1 0;
+    background: #1c1c1c;
+    border-right: 1px solid #3a3a3a;
+    overflow: hidden;
+  }
+  .seg:last-child { border-right: none; }
+  .seg .fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0%;
+    background: linear-gradient(90deg, #15803d, #22c55e);
+    transition: width 0.2s linear;
+  }
+  /* анимированный блик на заполняющемся сегменте */
+  .seg.loading .fill::after {
+    content: "";
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 34%;
+    right: 0;
+    background: linear-gradient(90deg,
+      transparent, rgba(255,255,255,0.55), rgba(190,255,200,0.9));
+    filter: blur(1px);
+    animation: shimmer 2.4s linear infinite;
+  }
+  @keyframes shimmer {
+    0%   { transform: translateX(120%); opacity: 0; }
+    15%  { opacity: 1; }
+    100% { transform: translateX(-20%); opacity: 0.9; }
+  }
+  .seg.full .fill { background: #22c55e; }
+  .seg.full .fill::after { display: none; }
+
+  .speed { margin: 4px 0; font-weight: 600; }
+  .speed .val { color: #22c55e; }
+
+  /* панель потоков */
+  .panel {
+    border: 1px solid #444;
+    border-radius: 4px;
+    padding: 6px 8px;
+    margin-top: 6px;
+  }
+  .panel .title { color: #888; font-size: 12px; margin-bottom: 4px; }
+  .wrow { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+  .wlabel { font-weight: 700; min-width: 64px; }
+  .wtrack {
+    position: relative;
+    flex: 1;
+    height: 6px;
+    background: #2a2a2a;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .wfill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0%;
+    border-radius: 2px;
+    transition: width 0.2s linear;
+  }
+  .wfill::after {
+    content: "";
+    position: absolute;
+    top: 0; bottom: 0; right: 0;
+    width: 26px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.8));
+    animation: shimmer 2.4s linear infinite;
+  }
+  .wmeta { min-width: 150px; text-align: right; color: #aaa; font-size: 12px; }
+  @keyframes shimmer {
+    0% { transform: translateX(140%); opacity: 0; }
+    20% { opacity: 1; }
+    100% { transform: translateX(-40%); opacity: 0.6; }
+  }
+</style>
+</head>
+<body>
+<div class="dl">
+  <div class="stats" id="stats"></div>
+  <div class="bar" id="bar"></div>
+  <div class="speed">speed: <span class="val" id="limit">100%</span></div>
+  <div class="panel">
+    <div class="title">потоки</div>
+    <div id="workers"></div>
+  </div>
+</div>
+
+<script>
+const TOTAL = 44_911_526_656;            // 44.9 GB
+const COLORS = [
+  ["#ef4444", "#f87171"], ["#fb923c", "#fbbf24"], ["#facc15", "#fde047"],
+  ["#22c55e", "#4ade80"], ["#06b6d4", "#22d3ee"], ["#3b82f6", "#60a5fa"],
+  ["#d946ef", "#e879f9"], ["#a855f7", "#c084fc"], ["#eab308", "#fde047"],
+];
+
+function fmtBytes(n) {
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + " KB";
+  return n + " B";
+}
+function fmtSpeed(bps) {
+  if (bps >= 1e6) return (bps / 1e6).toFixed(1) + " MB/s";
+  if (bps >= 1e3) return (bps / 1e3).toFixed(0) + " kB/s";
+  return Math.round(bps) + " B/s";
+}
+
+// состояние симуляции
+const state = {
+  workers: [],          // {id, bytes, speed}
+  nextId: 0,
+  lastGrow: 0,
+};
+
+function addWorker() {
+  const id = state.nextId++;
+  state.workers.push({ id, bytes: 0, speed: (0.8 + Math.random() * 2.4) * 1e6 });
+  renderWorkerRows();
+}
+
+function renderWorkerRows() {
+  const box = document.getElementById("workers");
+  box.innerHTML = "";
+  state.workers.forEach((w, i) => {
+    const [body, bright] = COLORS[i % COLORS.length];
+    const row = document.createElement("div");
+    row.className = "wrow";
+    row.innerHTML =
+      `<span class="wlabel" style="color:${bright}">поток ${w.id}</span>` +
+      `<span class="wtrack"><span class="wfill" style="background:${body}"></span></span>` +
+      `<span class="wmeta"><span class="mb"></span> <span class="sp"></span></span>`;
+    box.appendChild(row);
+  });
+}
+
+let lastT = performance.now();
+function tick(now) {
+  const dt = Math.min(0.1, (now - lastT) / 1000);
+  lastT = now;
+
+  // рост числа потоков: старт 2, +1 каждые ~4 c до 8
+  if (state.workers.length < 8 && now - state.lastGrow > 4000) {
+    addWorker();
+    state.lastGrow = now;
+  }
+
+  const n = state.workers.length;
+  const share = TOTAL / Math.max(1, n);
+  let downloaded = 0, totalSpeed = 0;
+
+  state.workers.forEach(w => {
+    w.bytes = Math.min(share, w.bytes + w.speed * dt);
+    downloaded += w.bytes;
+    totalSpeed += w.speed;
+  });
+
+  // статистика
+  const frac = downloaded / TOTAL;
+  const remain = totalSpeed > 0 ? (TOTAL - downloaded) / totalSpeed : null;
+  const eta = remain == null ? "--:--"
+    : String(Math.floor(remain / 60)).padStart(2, "0") + ":"
+      + String(Math.floor(remain % 60)).padStart(2, "0");
+  document.getElementById("stats").innerHTML =
+    `файл  <span class="pct">${(frac * 100).toFixed(1).padStart(5)}%</span>  ` +
+    `<span class="size">${fmtBytes(downloaded)}/${fmtBytes(TOTAL)}</span>  ` +
+    `<span class="spd">${fmtSpeed(totalSpeed)}</span>  ` +
+    `<span class="eta">${eta}</span>`;
+
+  // сегментный бар: сегмент = поток, цвет = цвет потока.
+  // Соседние ПОЛНЫЕ сегменты сливаются в общий зелёный (глобальная линия).
+  const bar = document.getElementById("bar");
+  if (bar.childElementCount !== n) {
+    bar.innerHTML = "";
+    for (let i = 0; i < n; i++) {
+      const seg = document.createElement("div");
+      seg.className = "seg";
+      seg.innerHTML = `<div class="fill"></div>`;
+      bar.appendChild(seg);
+    }
+  }
+  const fillsArr = state.workers.map(w =>
+    Math.max(0, Math.min(1, w.bytes / share)));
+  [...bar.children].forEach((seg, i) => {
+    const f = fillsArr[i] || 0;
+    const [body] = COLORS[i % COLORS.length];
+    const fillEl = seg.querySelector(".fill");
+    fillEl.style.width = (f * 100) + "%";
+    // слито: сегмент полон и хотя бы один сосед полон -> общий зелёный
+    const leftFull = i > 0 && (fillsArr[i - 1] || 0) >= 1;
+    const rightFull = i < n - 1 && (fillsArr[i + 1] || 0) >= 1;
+    const merged = f >= 1 && (leftFull || rightFull);
+    fillEl.style.background = merged ? "#22c55e" : body;
+    seg.style.borderRightColor =
+      (i < n - 1 && f >= 1 && (fillsArr[i + 1] || 0) >= 1)
+        ? "#22c55e" : "";
+    seg.classList.toggle("full", f >= 1);
+    seg.classList.toggle("loading", f > 0 && f < 1);
+  });
+
+  // строки потоков
+  const peak = Math.max(...state.workers.map(w => w.speed), 1);
+  [...document.getElementById("workers").children].forEach((row, i) => {
+    const w = state.workers[i];
+    if (!w) return;
+    const f = Math.max(0, Math.min(1, w.bytes / share));
+    row.querySelector(".wfill").style.width = (f * 100) + "%";
+    row.querySelector(".mb").textContent = fmtBytes(w.bytes);
+    row.querySelector(".sp").textContent = fmtSpeed(w.speed);
+  });
+
+  requestAnimationFrame(tick);
+}
+
+addWorker(); addWorker();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
