@@ -74,11 +74,13 @@ def _laser_text(
     shimmer: str = "bold green1",
     empty: str = "grey30",
     empty_ch: str = "░",
+    fill_ch: str = "█",
 ) -> Text:
-    """Лазерная линия: заполнение `█`, светящаяся голова, бегущий блик.
+    """Лазерная линия прогресса.
 
-    Пустая часть — `empty_ch` тусклым `empty`. Цвета настраиваются (зелёный
-    для файла, красный для потоков). `phase` 0..1 двигает блик.
+    Заполнение — `fill_ch` (по умолчанию толстый `█`; для тонких линий — `━`),
+    голова светится, по телу бежит блик. Пустая часть — `empty_ch` тусклым.
+    `phase` 0..1 двигает блик.
     """
     width = max(1, width)
     frac = max(0.0, min(1.0, fraction))
@@ -91,13 +93,13 @@ def _laser_text(
             continue
         dist = filled - 1 - i  # 0 — у головы
         if dist < _HEAD:
-            text.append("█", style=head)                      # голова
+            text.append(fill_ch, style=head)                   # голова
         elif abs(i - shim) <= 1:
-            text.append("█", style=shimmer)                   # блик
+            text.append(fill_ch, style=shimmer)                # блик
         elif dist / max(filled, 1) < 0.4:
-            text.append("█", style=bright)                    # ярче у головы
+            text.append(fill_ch, style=bright)                 # ярче у головы
         else:
-            text.append("█", style=body)                      # тело
+            text.append(fill_ch, style=body)                   # тело
     return text
 
 
@@ -268,10 +270,12 @@ class DownloadDisplay:
             speed = worker_speeds.get(wid, 0.0)
             share = speed / peak if peak > 0 else 0.0
             body.append(f"поток {wid} ", style="bold")
+            # тонкая линия (не толстый блок): заполнение `━`, пустое `─`
             body.append_text(_laser_text(
-                share, 10, now_phase() + idx * 0.2,
+                share, 8, now_phase() + idx * 0.2,
                 body="red3", bright="red1", head="bold bright_white",
-                shimmer="bold white", empty="grey30"))
+                shimmer="bold white", empty="grey30",
+                empty_ch="─", fill_ch="━"))
             body.append(
                 f"  {fmt_bytes(s.worker_bytes.get(wid, 0))}"
                 f"  {fmt_speed(speed)}",
