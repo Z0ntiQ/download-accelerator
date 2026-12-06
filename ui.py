@@ -122,9 +122,10 @@ def _laser_text(
 def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
     """Рамка, поделённая на сегменты — по одному на каждый поток.
 
-    Сегмент = доля файла. Полный сегмент — сплошной зелёный; соседние
-    полные сливаются в один зелёный столбец. Заполняющийся сегмент —
-    анимированный лазер (голова светится, блик бежит). Пустой — тусклый.
+    Сегмент = доля файла; число сегментов всегда равно числу живых потоков.
+    Полный сегмент — сплошной зелёный. Заполняющийся — анимированный лазер
+    (голова светится, блик бежит). Пустой — тусклый. Разделители `│` видны
+    всегда, сегмент не прячется за соседом.
     """
     n = len(fills)
     if n == 0 or width < 4:
@@ -138,10 +139,7 @@ def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
     text = Text()
     for i, fill in enumerate(fills):
         if i:
-            if fills[i - 1] >= 1.0 and fill >= 1.0:
-                text.append("█", style="bold green1")   # слилось в столбец
-            else:
-                text.append("│", style="grey35")
+            text.append("│", style="grey35")   # разделитель всегда виден
         if fill >= 1.0:
             text.append("█" * seg_w, style="bold green1")    # сплошной зелёный
         elif fill <= 0.0:
