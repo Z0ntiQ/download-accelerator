@@ -32,16 +32,17 @@ _WORKER_LINE_W = 32      # длина тонкой линии потока
 
 # Уникальный цвет каждого потока: (тело линии, яркая голова/блик).
 # Только валидные имена rich; перебор по индексу потока.
+# Оттенки разведены по контрасту — соседние потоки не сливаются.
 _WORKER_COLORS = [
-    ("red", "bright_red"),
-    ("orange1", "color(214)"),
-    ("yellow", "bright_yellow"),
-    ("green", "bright_green"),
-    ("cyan", "bright_cyan"),
-    ("blue", "bright_blue"),
-    ("magenta", "bright_magenta"),
-    ("purple", "color(171)"),
-    ("color(208)", "color(220)"),
+    ("red", "bright_red"),          # 0 красный
+    ("yellow", "bright_yellow"),    # 1 жёлтый
+    ("cyan", "bright_cyan"),        # 2 голубой
+    ("magenta", "bright_magenta"),  # 3 пурпурный
+    ("green", "bright_green"),      # 4 зелёный
+    ("blue", "bright_blue"),        # 5 синий
+    ("color(208)", "color(220)"),   # 6 оранжевый
+    ("color(171)", "color(200)"),   # 7 фиолетовый
+    ("white", "bright_white"),      # 8 белый
 ]
 
 
@@ -139,7 +140,8 @@ def _segmented_bar(
     # потоки влезли (иначе при большой готовой части сегменты пропадают)
     sep_w = 1
     seg_w = 2
-    segs_total = seg_w * n + sep_w * max(0, n - 1)
+    # разделителей n: один после готовой зоны + n-1 между сегментами
+    segs_total = seg_w * n + sep_w * n
     done_w = int(round(done_frac * width))
     done_w = max(0, min(done_w, width - segs_total))
     text = Text()
@@ -150,14 +152,15 @@ def _segmented_bar(
         return text
     # если места хватает — сегменты шире пропорции
     if rest_w >= segs_total:
-        seg_w = (rest_w - sep_w * (n - 1)) // n
+        seg_w = (rest_w - sep_w * n) // n
     for i, fill in enumerate(fills):
         col_body, col_bright = _WORKER_COLORS[i % len(_WORKER_COLORS)]
-        if i:
-            # разделитель зеленеет, когда оба соседних сегмента полны
-            merged_div = fills[i - 1] >= 1.0 and fill >= 1.0
-            text.append("█" if merged_div else "│",
-                        style="bold green1" if merged_div else "grey35")
+        # разделитель перед КАЖДЫМ сегментом. Перед первым он серый —
+        # отделяет цветной поток от зелёной готовой зоны (иначе сливаются).
+        # Между сегментами зеленеет, когда оба соседних полны.
+        merged_div = i > 0 and fills[i - 1] >= 1.0 and fill >= 1.0
+        text.append("█" if merged_div else "│",
+                    style="bold green1" if merged_div else "grey35")
         left_full = i > 0 and fills[i - 1] >= 1.0
         right_full = i < n - 1 and fills[i + 1] >= 1.0
         if fill >= 1.0:
