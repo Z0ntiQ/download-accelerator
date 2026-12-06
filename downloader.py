@@ -261,7 +261,7 @@ async def run_download(
                     worker = SegmentWorker(
                         chunk=chunk, url=state.url, file_path=file_path,
                         client_factory=client_factory, stop=stop,
-                        on_progress=_make_progress(worker_id),
+                        on_progress=_make_progress(worker_id, chunk),
                         max_retries=max_retries, full_body=full_body,
                         limiter=limiter, tail_offset=_tail_offset(chunk),
                     )
@@ -289,33 +289,44 @@ async def run_download(
     async def _take_tail() -> Chunk | None:
         """End-Game: выбрать активный кусок с самым большим offset хвоста.
 
-        Пропуск куска, у которого хвост уже исчерпан (offset >= end+1) —
-        иначе Range уходит за конец куска и сервер отвечает 400.
+        Чанк помечается занятым (offset хвоста = end+1) в момент выдачи —
+        иначе два воркера схватят один и тот же недобитый чанк и перелиют
+        его байты в прогресс. Пропуск куска с исчерпанным хвостом или
+        remaining <= 0.
         """
         async with tail_lock:
             best: Chunk | None = None
             best_off = -1
             for ch in active_chunks:
                 off = tails.get(id(ch), ch.start + ch.done)
-                # хвост исчерпан — этот кусок не для добора
-                if off >= ch.end + 1:
+                # хвост исчерпан или кусок полон — не для добора
+                if off >= ch.end + 1 or ch.remaining <= 0:
                     continue
-                if off > best_off and ch.remaining > 0:
+                if off > best_off:
                     best, best_off = ch, off
             if best is not None:
-                # второй воркер на этот хвост — offset уже занят первым
-                tails[id(best)] = best_end_of(best)
+                # пометить хвост занятым: следующий воркер его пропустит
+                tails[id(best)] = best.end + 1
             return best
 
-    def best_end_of(chunk: Chunk) -> int:
-        """Куда сдвинуть offset хвоста: до конца куска."""
-        return chunk.end + 1
+    def _make_progress(worker_id: int, chunk: Chunk) -> Callable[[int], None]:
+        """Прогресс воркера = прирост позиции куска, а не сырые байты.
 
-    def _make_progress(worker_id: int) -> Callable[[int], None]:
-        def on_progress(n: int) -> None:
-            counter["bytes"] += n
-            counter["since_save"] += n
-            ui.advance(worker_id, n)
+        End-Game и retry перечитывают те же байты хвоста; сырой счётчик
+        завышал бы total_bytes выше размера файла. Считаем дельту done —
+        она растёт только на реально новые байты куска.
+        """
+        last_done = chunk.done
+
+        def on_progress(_n: int) -> None:
+            nonlocal last_done
+            delta = chunk.done - last_done
+            if delta <= 0:
+                return
+            last_done = chunk.done
+            counter["bytes"] += delta
+            counter["since_save"] += delta
+            ui.advance(worker_id, delta)
 
         return on_progress
 

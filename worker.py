@@ -78,6 +78,9 @@ class SegmentWorker:
             start = max(self.tail_offset, self.chunk.start + self.chunk.done)
         else:
             start = self.chunk.start + self.chunk.done
+        # хвост исчерпан — Range пустой, сервер ответит 400; это не ошибка
+        if start > self.chunk.end:
+            return
         headers = {"Accept-Encoding": "identity", "User-Agent": USER_AGENT}
         if not self.full_body:
             headers["Range"] = f"bytes={start}-{self.chunk.end}"
@@ -103,7 +106,12 @@ class SegmentWorker:
                                 await self.limiter.acquire(len(block))
                             fh.write(block)
                             received += len(block)
-                            self.chunk.done += len(block)
+                            # done = максимальная позиция конца записи, а не
+                            # сумма байт: retry/End-Game перезаписывают те же
+                            # байты, сумма завышала бы done выше полного размера
+                            self.chunk.done = max(
+                                self.chunk.done,
+                                start + received - self.chunk.start)
                             self.on_progress(len(block))
                             if self.stop.is_set():
                                 raise WorkerError("остановлено по stop-событию")
