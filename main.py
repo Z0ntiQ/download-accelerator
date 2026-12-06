@@ -205,13 +205,17 @@ async def _run(args: argparse.Namespace, ctrl: _LimitCtrl) -> int:
             proto = await select_protocol(info.url, info.total_size, out, state)
             print(f"протокол: {proto}")
 
-        remaining = state.total_size - _downloaded(state)
         growth = GrowthController(
             start_workers=args.workers,
             max_workers=max(args.max_workers, args.workers))
         limiter = RateLimiter(args.rate_limit)  # rate=None → 100% со старта
 
-        with ProgressUI(remaining) as ui:
+        # бар показывает прогресс ВСЕГО файла; downloaded стартует с offset
+        # докачки, чтобы на продолжении не было «0%» при готовых 40%.
+        # chunks — живые куски state: сегментный бар заполняется по ним.
+        with ProgressUI(
+            state.total_size, _downloaded(state), chunks=state.chunks
+        ) as ui:
             ui.set_limit(limiter.describe())
             ctrl.loop = loop
             ctrl.limiter = limiter

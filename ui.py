@@ -1,9 +1,12 @@
-"""Терминальный прогресс: лазерный бар файла, строка speed, потоки в рамке.
+"""Терминальный прогресс: сегментный бар файла, строка speed, потоки в рамке.
 
 Дисплей — кастомный renderable внутри `Live`:
-* бар файла — толстая зелёная лазерная линия со светящейся головой и бликом;
+* статистика файла — строка НАД баром (проценты, объём, скорость, ETA),
+  чтобы всё помещалось в окно;
+* бар файла — сегментный, как в классических менеджерах загрузки: каждый
+  сегмент = мини-лазер своей доли байт, заполняется по мере закачки;
 * строка `speed:` — состояние лимита (100% по умолчанию);
-* потоки — общий блок в рамке `Panel`, растёт и сжимается с их числом.
+* потоки — общий блок в рамке `Panel` с красными полосами-переливами.
 
 Скорости (общая и по потокам) дисплей считает сам по скользящему окну 1 с —
 `ProgressUI` только копит байты. В не-TTY rich деградирует сам.
@@ -13,9 +16,9 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 from rich.console import Console, ConsoleOptions, RenderableType
 from rich.live import Live
@@ -25,7 +28,7 @@ from rich.text import Text
 _WINDOW_S = 1.0          # окно замера скорости
 _SHIMMER_HZ = 0.6        # частота бегущего блика (циклов/с)
 _HEAD = 3                # длина светящейся головы лазера
-_STATS_RESERVE = 46      # колонки под проценты/размер/скорость/ETA
+_SEG_MIN_W = 4           # минимальная ширина сегмента (бар + разделитель)
 
 
 # ---------- форматтеры ----------
@@ -59,32 +62,88 @@ def fmt_eta(seconds: float | None) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
-# ---------- лазерный бар ----------
+# ---------- лазерный мини-бар ----------
 
-def _laser_text(fraction: float, width: int, phase: float) -> Text:
-    """Толстая зелёная лазерная линия прогресса.
+def _laser_text(
+    fraction: float,
+    width: int,
+    phase: float,
+    body: str = "green",
+    bright: str = "green1",
+    head: str = "bold bright_white",
+    shimmer: str = "bold green1",
+    empty: str = "grey30",
+    empty_ch: str = "░",
+) -> Text:
+    """Лазерная линия: заполнение `█`, светящаяся голова, бегущий блик.
 
-    Заполнение — `█`; голова (хвост прогресса) светится ярко-белым, по телу
-    бежит блик. Пустая часть — тусклые `░`. `phase` 0..1 двигает блик.
+    Пустая часть — `empty_ch` тусклым `empty`. Цвета настраиваются (зелёный
+    для файла, красный для потоков). `phase` 0..1 двигает блик.
     """
     width = max(1, width)
     frac = max(0.0, min(1.0, fraction))
     filled = round(frac * width)
-    shimmer = int((phase % 1.0) * filled) if filled else -1
+    shim = int((phase % 1.0) * filled) if filled else -1
     text = Text()
     for i in range(width):
         if i >= filled:
-            text.append("░", style="grey30")
+            text.append(empty_ch, style=empty)
             continue
         dist = filled - 1 - i  # 0 — у головы
         if dist < _HEAD:
-            text.append("█", style="bold bright_white")       # голова
-        elif abs(i - shimmer) <= 1:
-            text.append("█", style="bold green1")             # блик
+            text.append("█", style=head)                      # голова
+        elif abs(i - shim) <= 1:
+            text.append("█", style=shimmer)                   # блик
         elif dist / max(filled, 1) < 0.4:
-            text.append("█", style="green1")                  # ярче у головы
+            text.append("█", style=bright)                    # ярче у головы
         else:
-            text.append("█", style="green")                   # тело
+            text.append("█", style=body)                      # тело
+    return text
+
+
+# ---------- сегментный бар ----------
+
+def _segment_fills(chunks: Sequence[Any], n_seg: int) -> list[float]:
+    """Заполнение долей: куски делятся на `n_seg` групп, доля = sum(done)/sum(size).
+
+    Куски contiguous, поэтому группы — тоже contiguous диапазоны байт файла.
+    """
+    if not chunks or n_seg <= 0:
+        return []
+    total = len(chunks)
+    fills: list[float] = []
+    for i in range(n_seg):
+        lo = i * total // n_seg
+        hi = (i + 1) * total // n_seg
+        group = chunks[lo:hi]
+        size = sum(c.end - c.start + 1 for c in group)
+        done = sum(min(c.done, c.end - c.start + 1) for c in group)
+        fills.append(done / size if size else 0.0)
+    return fills
+
+
+def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
+    """Сегментный бар: мини-лазеры долей, соединённые тусклыми `│`.
+
+    Число сегментов уже выбрано вызывающей стороной; здесь только разметка.
+    """
+    n = len(fills)
+    if n == 0 or width < 4:
+        return _laser_text(0.0, width, phase)
+    sep_w = 1
+    seg_w = (width - sep_w * (n - 1)) // n
+    if seg_w < 2:  # не влезает — режем число сегментов
+        seg_w = 2
+        n = max(1, (width + sep_w) // (seg_w + sep_w))
+        fills = fills[:n]
+    text = Text()
+    for i, fill in enumerate(fills):
+        if i:
+            text.append("│", style="grey35")
+        # каскадный блик: у соседних сегментов сдвинутая фаза
+        text.append_text(_laser_text(
+            fill, seg_w, phase + i * 0.13,
+            head="bold bright_white", shimmer="bold white"))
     return text
 
 
@@ -93,9 +152,13 @@ def _laser_text(fraction: float, width: int, phase: float) -> Text:
 class _DisplayState:
     """Общие данные, которые ProgressUI копит, а дисплей читает."""
 
-    def __init__(self, total_size: int) -> None:
+    def __init__(
+        self, total_size: int, downloaded: int = 0,
+        chunks: Sequence[Any] | None = None,
+    ) -> None:
         self.total = total_size
-        self.downloaded = 0
+        self.downloaded = downloaded
+        self.chunks: Sequence[Any] = chunks if chunks is not None else []
         self.limit_text = "100%"
         self.worker_bytes: dict[int, int] = {}
         self.worker_order: list[int] = []
@@ -128,8 +191,9 @@ def _windowed_speed(hist: deque[tuple[float, int]], now: float) -> float:
 # ---------- весь дисплей ----------
 
 class DownloadDisplay:
-    """Renderable: бар файла + строка speed + рамка потоков. Скорости и
-    анимацию блика считает при каждом кадре."""
+    """Renderable: статистика + сегментный бар + speed + рамка потоков.
+
+    Скорости и анимацию блика считает при каждом кадре."""
 
     def __init__(self, state: _DisplayState) -> None:
         self._s = state
@@ -151,27 +215,36 @@ class DownloadDisplay:
             hist.append((now, s.worker_bytes.get(wid, 0)))
             worker_speeds[wid] = _windowed_speed(hist, now)
 
-        yield self._file_row(console, options, total_speed)
+        yield self._stats_row(total_speed)
+        yield self._bar_row(options)
         yield self._speed_row()
-        panel = self._worker_panel(worker_speeds)
+        panel = self._worker_panel(worker_speeds, total_speed)
         if panel is not None:
             yield panel
 
-    def _file_row(self, console: Console, options, total_speed: float) -> Text:
+    def _stats_row(self, total_speed: float) -> Text:
+        """Статистика файла НАД баром: проценты, объём, скорость, ETA."""
         s = self._s
-        width = max(10, (options.max_width or 80) - _STATS_RESERVE)
         frac = s.downloaded / s.total if s.total else 0.0
-        bar = _laser_text(frac, width, now_phase())
-        pct = f"{frac * 100:3.0f}%"
-        size = f"{fmt_bytes(s.downloaded)}/{fmt_bytes(s.total)}"
-        speed = fmt_speed(total_speed)
-        remaining = (s.total - s.downloaded) / total_speed if total_speed > 0 else None
-        eta = fmt_eta(remaining)
+        remaining = (
+            (s.total - s.downloaded) / total_speed if total_speed > 0 else None)
         row = Text()
-        row.append("файл ", style="bold")
-        row.append_text(bar)
-        row.append(f"  {pct}  {size}  {speed}  {eta}", style="cyan")
+        row.append("файл  ", style="bold")
+        row.append(f"{frac * 100:5.1f}%  ", style="bold green1")
+        row.append(
+            f"{fmt_bytes(s.downloaded)}/{fmt_bytes(s.total)}  ", style="cyan")
+        row.append(f"{fmt_speed(total_speed)}  ", style="yellow")
+        row.append(fmt_eta(remaining), style="magenta")
         return row
+
+    def _bar_row(self, options: ConsoleOptions) -> Text:
+        """Сегментный бар на всю ширину окна."""
+        s = self._s
+        width = max(8, (options.max_width or 80) - 2)
+        n_seg = max(1, min(len(s.chunks) or 1, width // _SEG_MIN_W))
+        fills = _segment_fills(s.chunks, n_seg) if s.chunks else [
+            s.downloaded / s.total if s.total else 0.0]
+        return _segmented_bar(fills, width, now_phase())
 
     def _speed_row(self) -> Text:
         row = Text()
@@ -179,20 +252,31 @@ class DownloadDisplay:
         row.append(self._s.limit_text, style="bold green1")
         return row
 
-    def _worker_panel(self, worker_speeds: dict[int, float]) -> Panel | None:
+    def _worker_panel(
+        self, worker_speeds: dict[int, float], total_speed: float
+    ) -> Panel | None:
+        """Потоки в рамке: красная полоса-перелив = доля потока от общей
+        скорости; короче файла. Растёт и сжимается с числом потоков."""
         s = self._s
         if not s.worker_order:
             return None
+        peak = max(worker_speeds.values(), default=0.0)
         body = Text()
         for idx, wid in enumerate(s.worker_order):
             if idx:
                 body.append("\n")
-            body.append(f"поток {wid}", style="bold")
+            speed = worker_speeds.get(wid, 0.0)
+            share = speed / peak if peak > 0 else 0.0
+            body.append(f"поток {wid} ", style="bold")
+            body.append_text(_laser_text(
+                share, 10, now_phase() + idx * 0.2,
+                body="red3", bright="red1", head="bold bright_white",
+                shimmer="bold white", empty="grey30"))
             body.append(
-                f"   {fmt_bytes(s.worker_bytes.get(wid, 0))}"
-                f"   {fmt_speed(worker_speeds.get(wid, 0.0))}",
+                f"  {fmt_bytes(s.worker_bytes.get(wid, 0))}"
+                f"  {fmt_speed(speed)}",
                 style="white")
-        return Panel(body, title="потоки", border_style="green",
+        return Panel(body, title="потоки", border_style="red",
                      title_align="left", expand=False, padding=(0, 1))
 
 
@@ -205,12 +289,21 @@ def now_phase() -> float:
 
 class ProgressUI:
     """Индикатор по контракту downloader.ProgressTarget + контекст-менеджер
-    rich `Live`. Копит байты; отрисовку, скорости и анимацию делает дисплей."""
+    rich `Live`. Копит байты; отрисовку, скорости и анимацию делает дисплей.
 
-    def __init__(self, total_size: int, console: Console | None = None) -> None:
-        self.downloaded = 0
+    `chunks` — список кусков `state.chunks` (с живым `done`): по ним сегментный
+    бар показывает заполнение долей файла."""
+
+    def __init__(
+        self,
+        total_size: int,
+        initial_downloaded: int = 0,
+        chunks: Sequence[Any] | None = None,
+        console: Console | None = None,
+    ) -> None:
+        self.downloaded = initial_downloaded
         self._console = console or Console()
-        self._state = _DisplayState(total_size)
+        self._state = _DisplayState(total_size, initial_downloaded, chunks)
         self._display = DownloadDisplay(self._state)
         self._live = Live(
             self._display,
