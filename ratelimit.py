@@ -88,7 +88,31 @@ class RateLimiter:
         self._next = 0.0
         self._lock = asyncio.Lock()
         self._win_bytes = 0
+        # Замер базы 100% по входящему потоку за РЕАЛЬНОЕ время (без
+        # ожиданий потолка). Отдельное окно: _in_start не сдвигается на
+        # sleep(delay), поэтому measured = вход/реальное_время, а не
+        # вход/(время+ожидания). Иначе потолок сам себя подтверждает.
+        self._in_bytes = 0
+        self._in_start = clock()
         self._win_start = clock()
+
+    def record_incoming(self, n: int) -> None:
+        """Учёт байт, пришедших от сети; обновляет базу 100% по входу.
+
+        Вызывается воркером с тем же `n`, что и `acquire`, но ДО ожидания
+        слота. Копит входящий поток и раз в окно пересчитывает `reference`
+        по пиковому входу — потолок на этот замер не влияет (своё окно,
+        свой старт без sleep). Так 97% считается от настоящего пика канала.
+        """
+        self._in_bytes += n
+        now = self._clock()
+        win = now - self._in_start
+        if win >= self._window_s:
+            measured = self._in_bytes / win
+            self._in_bytes = 0
+            self._in_start = now
+            # база растёт до пика входа; потолок пересчитается в acquire
+            self.reference = max(self.reference or 0.0, measured)
 
     async def acquire(self, n: int) -> None:
         """Дождаться слота под `n` байт; блокировка только на время ожидания."""

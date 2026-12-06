@@ -103,6 +103,8 @@ class SegmentWorker:
                         fh.seek(start)
                         async for block in resp.aiter_bytes(_READ_BLOCK):
                             if self.limiter is not None:
+                                # входящий поток до потолка — для замера базы 100%
+                                self.limiter.record_incoming(len(block))
                                 await self.limiter.acquire(len(block))
                             fh.write(block)
                             received += len(block)

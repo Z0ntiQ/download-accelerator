@@ -129,6 +129,48 @@ async def test_reference_estimated_while_uncapped() -> None:
     assert rl.reference == pytest.approx(10e6)
 
 
+@pytest.mark.asyncio
+async def test_reference_grows_by_incoming_while_capped() -> None:
+    """Потолок включён, но входящий поток выше → база растёт до пика входа.
+
+    Регресс бага «потолок сам себя подтверждает»: measured по зарезанному
+    выходу застревал на заниженной базе. Теперь record_incoming меряет вход
+    за реальное время (своё окно без sleep) и поднимает reference до пика.
+    Модель: блоки приходят с интервалами; record_incoming копит вход,
+    acquire ждёт слоты когда потолок задан.
+    """
+    clock = [0.0]
+
+    async def fake_sleep(d: float) -> None:
+        clock[0] += d
+
+    rl = RateLimiter(clock=lambda: clock[0], sleep=fake_sleep,
+                     window_s=1.0, default_percent=97, warmup_windows=1)
+
+    # Разгон (rate=None): блоки по 1MB каждые 0.2s → вход 5MB/s за окно 1s.
+    # record_incoming меряет вход и копит reference до 5MB.
+    for _ in range(5):
+        clock[0] += 0.2
+        rl.record_incoming(1_000_000)
+        await rl.acquire(1_000_000)
+    assert rl.reference == pytest.approx(5e6)
+
+    # Потолок должен включиться (warmup=1 отработал в acquire). Проверим,
+    # что база теперь растёт по ВХОДУ даже когда acquire замедлен.
+    # Сеть дала 12MB/сек на вход; acquire ждёт слоты (потолок режет выход).
+    for _ in range(6):
+        clock[0] += 0.2
+        rl.record_incoming(2_400_000)                # вход 12MB/s
+        await rl.acquire(1_000_000)                  # выход меньше входа
+    # measured входа ≈ 12MB/s → reference поднялся сильно выше разгона 5M.
+    # Точное значение зависит от фазы окна record_incoming (не ровно 12M),
+    # поэтому проверяем что база выросла до пика входа (>10M), а не застряла.
+    assert rl.reference is not None
+    assert rl.reference > 10e6                       # была 5M → стала ~12M
+    # Потолок пересчитан от новой базы: rate ≈ 97% от reference
+    assert rl.rate == pytest.approx(rl.reference * 0.97, rel=0.01)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
 
