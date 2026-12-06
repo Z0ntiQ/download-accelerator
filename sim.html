@@ -192,45 +192,29 @@ function tick(now) {
   const segCap = TOTAL / segCount;          // ёмкость одного сегмента
   let downloaded = 0, totalSpeed = 0;
 
-  // каждый поток ведёт ОЧЕРЕДЬ сегментов: заполняет текущий до 100%,
-  // потом берёт следующий. Байты копятся в сегменте (segBytes), а не в потоке.
-  state.workers.forEach(w => {
+  // КАЖДЫЙ поток тянет СВОЙ сегмент (поток i -> сегмент i).
+  // Байты копятся в сегменте потока (w.segBytes) и не смешиваются с другими.
+  state.workers.forEach((w, i) => {
     const add = w.speed * dt;
     w.bytes += add;
     totalSpeed += add;
-    // вливаем в текущий сегмент, переполнение — в следующий
-    let room = segCap - w.segBytes;
-    let rest = add;
-    while (rest > 0 && w.segIdx < segCount) {
-      if (rest <= room) { w.segBytes += rest; rest = 0; }
-      else {
-        rest -= room;
-        w.segIdx++;
-        w.segBytes = 0;
-        room = segCap;
-      }
-    }
-    if (w.segIdx >= segCount) { w.segIdx = segCount - 1; w.segBytes = segCap; }
-    downloaded += w.bytes;
+    // поток заполняет свой сегмент до ёмкости; дальше — не переливается
+    w.segIdx = i;
+    w.segBytes = Math.min(segCap, w.segBytes + add);
+    downloaded += w.segBytes;
   });
   downloaded = Math.min(downloaded, TOTAL);
 
-  // заполненность сегмента = сумма байт потоков в нём / ёмкость.
-  // Сегменты заполняются строго по очереди: пока сегмент 0 не полон,
-  // байты более поздних сегментов в бар не попадают.
-  const segFill = new Array(segCount).fill(0);
-  state.workers.forEach(w => {
-    for (let i = 0; i <= w.segIdx; i++) {
-      const bytes = (i < w.segIdx) ? segCap : w.segBytes;
-      segFill[i] += bytes;
-    }
-  });
-  const fillsArr = segFill.map((b, i) => {
-    // очередь: сегмент i учится, только если все предыдущие полны
+  // заполненность сегмента = байты ЕГО потока / ёмкость.
+  // Бар показывает сегменты ПО ОЧЕРЕДИ: сегмент i виден, только когда
+  // все предыдущие полны. Потоки при этом качают параллельно.
+  const fillsArr = state.workers.map((w, i) => {
     let prevFull = true;
-    for (let j = 0; j < i; j++) if (segFill[j] < segCap) { prevFull = false; break; }
+    for (let j = 0; j < i; j++) {
+      if ((state.workers[j].segBytes) < segCap) { prevFull = false; break; }
+    }
     if (!prevFull) return 0;
-    return Math.max(0, Math.min(1, b / segCap));
+    return Math.max(0, Math.min(1, w.segBytes / segCap));
   });
 
   // статистика
