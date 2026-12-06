@@ -119,25 +119,37 @@ def _laser_text(
 
 # ---------- сегментный бар ----------
 
-def _segmented_bar(fills: Sequence[float], width: int, phase: float) -> Text:
-    """Рамка, поделённая на сегменты — по одному на каждый поток.
+def _segmented_bar(
+    fills: Sequence[float], width: int, phase: float,
+    done_frac: float = 0.0,
+) -> Text:
+    """Рамка: левая готовая зона + сегменты потоков справа.
 
-    Сегмент = свой поток и крашен в цвет этого потока. Полный сегмент без
-    полного соседа — сплошной свой цвет. Когда соседние полные сегменты
-    соединяются, они сливаются в общий зелёный — растёт глобальная линия
-    загрузки. Заполняющийся сегмент — анимированный лазер цвета потока.
-    Пустой — тусклый. Разделители `│` видны, сегмент не прячется за соседом.
+    Готовая часть (докачка + скачанное) = левая сплошная зелёная зона,
+    ширина пропорциональна `done_frac`. Остаток делится на сегменты — по
+    одному на каждый поток, крашен в цвет потока. Сегмент i заполняется
+    байтами потока i. Два соседних полных сегмента сливаются в общий
+    зелёный — растёт глобальная линия загрузки. Заполняющийся сегмент —
+    анимированный лазер цвета потока. Пустой — тусклый.
     """
     n = len(fills)
-    if n == 0 or width < 4:
+    if width < 4:
         return _laser_text(0.0, width, phase)
+    # готовая зона — левая часть, пропорционально done_frac
+    done_w = int(round(done_frac * width))
+    done_w = max(0, min(done_w, width - 2))
+    text = Text()
+    if done_w > 0:
+        text.append("█" * done_w, style="bold green1")
+    rest_w = width - done_w
+    if n == 0 or rest_w < 4:
+        return text
     sep_w = 1
-    seg_w = (width - sep_w * (n - 1)) // n
+    seg_w = (rest_w - sep_w * (n - 1)) // n
     if seg_w < 2:  # не влезает — режем число сегментов
         seg_w = 2
-        n = max(1, (width + sep_w) // (seg_w + sep_w))
+        n = max(1, (rest_w + sep_w) // (seg_w + sep_w))
         fills = fills[:n]
-    text = Text()
     for i, fill in enumerate(fills):
         col_body, col_bright = _WORKER_COLORS[i % len(_WORKER_COLORS)]
         if i:
@@ -172,6 +184,9 @@ class _DisplayState:
     ) -> None:
         self.total = total_size
         self.downloaded = downloaded
+        # начальная докачка — готовая часть ДО текущего запуска. Нужна,
+        # чтобы сегментный бар не завышал готовую часть новыми байтами.
+        self.resume_bytes = downloaded
         self.chunks: Sequence[Any] = chunks if chunks is not None else []
         self.limit_text = "100%"
         self.worker_bytes: dict[int, int] = {}
@@ -252,35 +267,33 @@ class DownloadDisplay:
         return row
 
     def _bar_row(self, options: ConsoleOptions) -> Text:
-        """Рамка делится на сегменты по числу живых потоков.
+        """Пропорции: длина лоадера = 100% файла.
 
-        Сегмент = свой поток и крашен в цвет этого потока. Сегмент i
-        заполняется байтами потока i (`worker_order[i]`). Потоки качают
-        параллельно, но бар РАСКРЫВАЕТ сегменты по очереди: сегмент i
-        виден, только когда все предыдущие полны. Два соседних полных
-        сегмента сливаются в зелёную линию.
+        Готовая часть (докачка + скачанное) = левая сплошная зелёная зона,
+        ширина пропорциональна downloaded/total. Остаток делится на сегменты
+        — по одному на каждый поток; сегмент i заполняется байтами потока i.
+        Два соседних полных сегмента сливаются в зелёную реку.
         """
         s = self._s
         width = max(8, (options.max_width or 80) - 2)
         n_seg = max(1, len(s.worker_order))
-        share = s.total / n_seg if s.total else 0.0
-        if share <= 0:
-            fills = [0.0] * n_seg
+        # готовая зона — от текущего downloaded (докачка + скачанное)
+        downloaded = min(s.downloaded, s.total)
+        done_frac = downloaded / s.total if s.total else 0.0
+        # остаток делится на потоки; каждый заполняет свой сегмент
+        remaining = s.total - downloaded
+        seg_cap = remaining / n_seg if (remaining > 0 and n_seg) else 0.0
+        if seg_cap <= 0:
+            fills = [1.0] * n_seg
         else:
-            # байты каждого потока — его сегмент
             seg_bytes = [s.worker_bytes.get(wid, 0) for wid in s.worker_order]
             fills = []
             for i in range(n_seg):
-                if i >= len(seg_bytes):      # потоков нет — пустой сегмент
+                if i >= len(seg_bytes):    # потоков нет — пустой сегмент
                     fills.append(0.0)
                     continue
-                # очередь: сегмент i виден, когда все предыдущие полны
-                prev_full = all(b >= share for b in seg_bytes[:i])
-                fills.append(
-                    0.0 if not prev_full
-                    else min(1.0, seg_bytes[i] / share)
-                )
-        return _segmented_bar(fills, width, now_phase())
+                fills.append(min(1.0, seg_bytes[i] / seg_cap))
+        return _segmented_bar(fills, width, now_phase(), done_frac)
 
     def _speed_row(self) -> Text:
         row = Text()
