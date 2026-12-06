@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import signal
 import sys
+import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -50,6 +51,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                        help="размер куска в байтах (по умолчанию 65536)")
     parser.add_argument("--no-probe", action="store_true",
                        help="пропустить замер протоколов")
+    parser.add_argument("--retries", type=int, default=3,
+                       help="повторы прогона при ошибке (по умолчанию 3)")
     return parser.parse_args(argv)
 
 
@@ -164,13 +167,29 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
 
 
+_RETRY_DELAY = 5.0  # пауза между повторами прогона; тесты обнуляют
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Точка входа CLI; возвращает код завершения процесса."""
+    """Точка входа CLI; возвращает код завершения процесса.
+
+    При коде возврата 1 (ошибка разведки или WorkerError) прогон повторяется
+    до `--retries` раз; каждый повтор читает `.meta.json` и продолжает (Д2).
+    Коды 0 (успех) и 130 (остановлено) не повторяются.
+    """
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    try:
-        return asyncio.run(_run(args))
-    except KeyboardInterrupt:
-        return 130
+    attempt = 0
+    while True:
+        try:
+            rc = asyncio.run(_run(args))
+        except KeyboardInterrupt:
+            return 130
+        if rc != 1 or attempt >= args.retries:
+            return rc
+        attempt += 1
+        print(f"повтор через {_RETRY_DELAY:g} с "
+              f"(попытка {attempt} из {args.retries})", file=sys.stderr)
+        time.sleep(_RETRY_DELAY)
 
 
 if __name__ == "__main__":
