@@ -74,6 +74,10 @@ class RateLimiter:
         # процентный лимит по умолчанию: применяется, как только замерена
         # база 100% (иначе базы нет и лимит не от чего считать)
         self.default_percent = default_percent
+        # текущий процентный потолок (None — абсолютный лимит или снят).
+        # Нужен, чтобы потолок ПЕРЕСЧИТЫВАЛСЯ от новой пиковой базы, а не
+        # застревал на старой заниженной.
+        self._percent: float | None = None
         self._clock = clock
         self._sleep = sleep
         self._window_s = window_s
@@ -91,12 +95,24 @@ class RateLimiter:
             if win >= self._window_s:
                 measured = self._win_bytes / win
                 if self.rate is None:
-                    self.reference = measured  # оценка 100% при снятом лимите
+                    # база 100% = пиковая скорость, а не первое окно: первое
+                    # окно — это разгон докачки, оно занижает базу и режет
+                    # потолок. Копим максимум наблюдаемой скорости.
+                    self.reference = max(self.reference or 0.0, measured)
                     # дефолтный процентный лимит — как только есть база
                     if (self.default_percent is not None
                             and self.default_percent < 100):
+                        self._percent = self.default_percent
                         self.rate = (
                             self.reference * self.default_percent / 100.0)
+                else:
+                    # лимит снят — база снова может расти до пика
+                    self.reference = max(self.reference or 0.0, measured)
+                    # потолок пересчитывается от новой пиковой базы, а не
+                    # застревает на старой заниженной
+                    if (self._percent is not None and self._percent < 100
+                            and self.reference):
+                        self.rate = self.reference * self._percent / 100.0
                 self._win_bytes = 0
                 self._win_start = now
             if self.rate is not None:
@@ -110,7 +126,9 @@ class RateLimiter:
         """Ставит лимит в процентах от базы 100%; >=100 — снимает лимит."""
         if percent >= 100 or self.reference is None:
             self.rate = None
+            self._percent = None
         else:
+            self._percent = percent
             self.rate = self.reference * percent / 100.0
         self._next = 0.0  # новый лимит действует немедленно
 
@@ -119,6 +137,7 @@ class RateLimiter:
         if bps <= 0:
             raise ValueError("bps должен быть больше нуля")
         self.rate = bps
+        self._percent = None  # абсолютный лимит — не пересчитывается базой
         self._next = 0.0
 
     @property
