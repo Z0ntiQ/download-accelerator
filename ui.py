@@ -26,9 +26,10 @@ from rich.panel import Panel
 from rich.text import Text
 
 _WINDOW_S = 1.0          # окно замера скорости
-_SHIMMER_HZ = 0.6        # частота бегущего блика (циклов/с)
+_SHIMMER_HZ = 0.25       # частота бегущего блика (циклов/с) — медленный ход
 _HEAD = 3                # длина светящейся головы лазера
 _SEG_MIN_W = 4           # минимальная ширина сегмента (бар + разделитель)
+_WORKER_LINE_W = 16      # длина тонкой линии потока
 
 
 # ---------- форматтеры ----------
@@ -272,7 +273,7 @@ class DownloadDisplay:
             body.append(f"поток {wid} ", style="bold")
             # тонкая линия (не толстый блок): заполнение `━`, пустое `─`
             body.append_text(_laser_text(
-                share, 8, now_phase() + idx * 0.2,
+                share, _WORKER_LINE_W, now_phase() + idx * 0.2,
                 body="red3", bright="red1", head="bold bright_white",
                 shimmer="bold white", empty="grey30",
                 empty_ch="─", fill_ch="━"))
