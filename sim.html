@@ -66,6 +66,10 @@
   }
   .seg.full .fill { background: #22c55e; }
   .seg.full .fill::after { display: none; }
+  /* готовая часть (докачка) — сплошная зелёная зона */
+  .seg.done { border-right: none; }
+  .seg.done .fill { background: #22c55e; }
+  .seg.done .fill::after { display: none; }
 
   .speed { margin: 4px 0; font-weight: 600; }
   .speed .val { color: #22c55e; }
@@ -200,28 +204,27 @@ function tick(now) {
   const n = state.workers.length;
   const segCount = Math.max(1, n);          // сегмент = поток
 
-  // КАЖДЫЙ поток тянет СВОЙ сегмент (поток i -> сегмент i).
-  // Готовая часть (докачка) = целые сегменты, они полны. Остаток делится
-  // на потоки; каждый заполняет свой сегмент независимо.
-  const doneSegs = resumeDoneSegs(state.workers.length);
-  const segUnit = TOTAL / segCount;
-  const remaining = TOTAL - doneSegs * segUnit;
+  // Пропорции: длина лоадера = 100% файла. Готовая часть (докачка) =
+  // левая заполненная зона пропорционально downloaded. Остаток = правая
+  // зона, делится на сегменты потоков; они постепенно сливаются.
+  const doneFrac = Math.min(1, state.resumeBytes / TOTAL);
+  const remaining = TOTAL - state.resumeBytes;
   const segCap = segCount > 0 && remaining > 0 ? remaining / segCount : 0;
-  let downloaded = 0, totalSpeed = 0;
+  let totalSpeed = 0;
   state.workers.forEach((w, i) => {
     const add = w.speed * dt;
     w.bytes += add;
     totalSpeed += add;
     w.segIdx = i;
     w.segBytes = Math.min(segCap, w.segBytes + add);
-    downloaded += w.segBytes;
   });
-  downloaded = Math.min(TOTAL, doneSegs * segUnit + downloaded);
+  // текущая готовая часть = докачка + уже скачанное потоками
+  const downloaded = Math.min(
+    TOTAL, state.resumeBytes + state.workers.reduce((s, w) => s + w.segBytes, 0));
 
-  // заполненность сегмента: готовые (doneSegs) — полны; остальные = байты
-  // своего потока / segCap. Бар раскрывает сегменты по очереди.
+  // заполненность сегмента = байты потока / segCap. Сегменты раскрываются
+  // по очереди; два соседних полных сливаются в зелёную реку.
   const fillsArr = state.workers.map((w, i) => {
-    if (i < doneSegs) return 1;
     let prevFull = true;
     for (let j = 0; j < i; j++) {
       if ((state.workers[j].segBytes) < segCap) { prevFull = false; break; }
@@ -242,11 +245,16 @@ function tick(now) {
     `<span class="spd">${fmtSpeed(totalSpeed)}</span>  ` +
     `<span class="eta">${eta}</span>`;
 
-  // сегментный бар: сегментов segCount, заполняются ПО ОЧЕРЕДИ (fillsArr).
-  // Соседние ПОЛНЫЕ сегменты сливаются в общий зелёный (глобальная линия).
+  // бар: левая зона = готовая часть (докачка, зелёная), правая зона =
+  // сегменты потоков. Соседние ПОЛНЫЕ сегменты сливаются в общий зелёный.
   const bar = document.getElementById("bar");
-  if (bar.childElementCount !== segCount) {
+  const doneWidth = doneFrac * 100;         // % готовой части
+  if (bar.childElementCount !== segCount + 1) {
     bar.innerHTML = "";
+    const done = document.createElement("div");
+    done.className = "seg done";
+    done.innerHTML = `<div class="fill" style="width:100%"></div>`;
+    bar.appendChild(done);
     for (let i = 0; i < segCount; i++) {
       const seg = document.createElement("div");
       seg.className = "seg";
@@ -254,7 +262,10 @@ function tick(now) {
       bar.appendChild(seg);
     }
   }
-  [...bar.children].forEach((seg, i) => {
+  // ширина готовой зоны пропорциональна downloaded
+  const doneEl = bar.children[0];
+  doneEl.style.flex = `0 0 ${doneWidth}%`;
+  [...bar.children].slice(1).forEach((seg, i) => {
     const f = fillsArr[i] || 0;
     const [body] = COLORS[i % COLORS.length];
     const fillEl = seg.querySelector(".fill");
