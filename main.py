@@ -24,6 +24,7 @@ from downloader import (
     run_download,
     select_protocol,
 )
+from ratelimit import RateLimiter
 from state import (
     Chunk,
     DownloadState,
@@ -50,6 +51,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                        help="пропустить замер протоколов")
     parser.add_argument("--retries", type=int, default=3,
                        help="повторы прогона при ошибке (по умолчанию 3)")
+    parser.add_argument("--rate-limit", type=float, default=None,
+                       help="ограничение скорости, байт/сек (по умолчанию без лимита)")
     return parser.parse_args(argv)
 
 
@@ -160,10 +163,12 @@ async def _run(args: argparse.Namespace) -> int:
         growth = GrowthController(
             start_workers=args.workers,
             max_workers=max(args.max_workers, args.workers))
+        limiter = RateLimiter(args.rate_limit) if args.rate_limit else None
+
         with ProgressUI(remaining) as ui:
             try:
                 await run_download(state, out, meta, growth, stop, ui,
-                                   full_body=single_full)
+                                   full_body=single_full, limiter=limiter)
             except WorkerError as exc:
                 print(f"ошибка: {exc}; прогресс сохранён в {meta}",
                       file=sys.stderr)

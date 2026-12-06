@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from ratelimit import RateLimiter
 from state import Chunk
 
 USER_AGENT = "download-accelerator/0.1"
@@ -47,6 +48,8 @@ class SegmentWorker:
     max_retries: int = 5
     # single-chunk fallback: сервер без Range отдаёт 200 и всё тело — это успех
     full_body: bool = False
+    # общий ограничитель скорости; None — без лимита
+    limiter: RateLimiter | None = None
     sleep: Callable[[float], Awaitable[Any]] = field(default=asyncio.sleep)
 
     async def run(self) -> None:
@@ -89,6 +92,8 @@ class SegmentWorker:
                     with open(self.file_path, "r+b") as fh:  # noqa: ASYNC230
                         fh.seek(start)
                         async for block in resp.aiter_bytes(_READ_BLOCK):
+                            if self.limiter is not None:
+                                await self.limiter.acquire(len(block))
                             fh.write(block)
                             received += len(block)
                             self.chunk.done += len(block)

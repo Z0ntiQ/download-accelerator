@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from protocol_probe import best_protocol, probe_protocols_async
+from ratelimit import RateLimiter
 from state import Chunk, DownloadState, save_state
 from worker import USER_AGENT, SegmentWorker, WorkerError
 
@@ -205,6 +206,7 @@ async def run_download(
     ui: ProgressTarget,
     max_retries: int = 5,
     full_body: bool = False,
+    limiter: RateLimiter | None = None,
 ) -> None:
     """Качать очередь кусков с динамическим ростом соединений и периодическим
     сохранением состояния. `ui` — объект с add_worker/advance/stop_worker.
@@ -248,6 +250,7 @@ async def run_download(
                         client_factory=client_factory, stop=stop,
                         on_progress=_make_progress(worker_id),
                         max_retries=max_retries, full_body=full_body,
+                        limiter=limiter,
                     )
                     try:
                         await worker.run()
