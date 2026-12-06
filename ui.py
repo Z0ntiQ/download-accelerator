@@ -31,6 +31,20 @@ _HEAD = 3                # длина светящейся головы лазе
 _SEG_MIN_W = 4           # минимальная ширина сегмента (бар + разделитель)
 _WORKER_LINE_W = 32      # длина тонкой линии потока
 
+# Уникальный цвет каждого потока: (тело линии, яркая голова/блик).
+# Только валидные имена rich; перебор по индексу потока.
+_WORKER_COLORS = [
+    ("red", "bright_red"),
+    ("orange1", "color(214)"),
+    ("yellow", "bright_yellow"),
+    ("green", "bright_green"),
+    ("cyan", "bright_cyan"),
+    ("blue", "bright_blue"),
+    ("magenta", "bright_magenta"),
+    ("purple", "color(171)"),
+    ("color(208)", "color(220)"),
+]
+
 
 # ---------- форматтеры ----------
 
@@ -270,18 +284,19 @@ class DownloadDisplay:
                 body.append("\n")
             speed = worker_speeds.get(wid, 0.0)
             share = speed / peak if peak > 0 else 0.0
-            body.append(f"поток {wid} ", style="bold")
-            # тонкая линия (не толстый блок): заполнение `━`, пустое `─`
+            col_body, col_bright = _WORKER_COLORS[idx % len(_WORKER_COLORS)]
+            body.append(f"поток {wid} ", style=f"bold {col_bright}")
+            # тонкая линия: свой цвет потока, заполнение `━`, пустое `─`
             body.append_text(_laser_text(
                 share, _WORKER_LINE_W, now_phase() + idx * 0.2,
-                body="red3", bright="red1", head="bold bright_white",
+                body=col_body, bright=col_bright, head="bold bright_white",
                 shimmer="bold white", empty="grey30",
                 empty_ch="─", fill_ch="━"))
             body.append(
                 f"  {fmt_bytes(s.worker_bytes.get(wid, 0))}"
                 f"  {fmt_speed(speed)}",
                 style="white")
-        return Panel(body, title="потоки", border_style="red",
+        return Panel(body, title="потоки", border_style="grey37",
                      title_align="left", expand=False, padding=(0, 1))
 
 
