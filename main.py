@@ -219,6 +219,7 @@ async def _run(args: argparse.Namespace, ctrl: _LimitCtrl) -> int:
             state.total_size, _downloaded(state), chunks=state.chunks
         ) as ui:
             ui.set_limit(limiter.describe())
+            ui.set_limiter(limiter)  # живой текст speed: — describe() каждый кадр
             ctrl.loop = loop
             ctrl.limiter = limiter
             ctrl.ui = ui

@@ -193,6 +193,8 @@ class _DisplayState:
         self.resume_bytes = downloaded
         self.chunks: Sequence[Any] = chunks if chunks is not None else []
         self.limit_text = "100%"
+        # лимитер для живого текста speed: — статичный limit_text
+        self.limiter: Any = None
         self.worker_bytes: dict[int, int] = {}
         self.worker_order: list[int] = []
 
@@ -302,7 +304,11 @@ class DownloadDisplay:
     def _speed_row(self) -> Text:
         row = Text()
         row.append("speed: ", style="bold")
-        row.append(self._s.limit_text, style="bold green1")
+        # живой текст лимита: если лимитер задан — его describe() (покажет
+        # 97%, как только база замерена), иначе статичный limit_text
+        limiter = self._s.limiter
+        text = limiter.describe() if limiter is not None else self._s.limit_text
+        row.append(text, style="bold green1")
         return row
 
     def _worker_panel(
@@ -384,6 +390,10 @@ class ProgressUI:
     def set_limit(self, text: str) -> None:
         """Показать текущий лимит скорости в строке `speed:`."""
         self._state.limit_text = text
+
+    def set_limiter(self, limiter: Any) -> None:
+        """Живой лимитер: строка `speed:` рендерит его describe() каждый кадр."""
+        self._state.limiter = limiter
 
     def __enter__(self) -> Self:
         self._live.start()
