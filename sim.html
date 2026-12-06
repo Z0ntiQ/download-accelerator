@@ -146,14 +146,18 @@ function fmtSpeed(bps) {
 
 // состояние симуляции
 const state = {
-  workers: [],          // {id, bytes, speed}
+  workers: [],          // {id, bytes, speed, segIdx, segBytes}
   nextId: 0,
   lastGrow: 0,
 };
 
 function addWorker() {
   const id = state.nextId++;
-  state.workers.push({ id, bytes: 0, speed: GIGABIT * (0.55 + Math.random() * 0.45) });
+  // поток стартует со своего сегмента (первого по счёту)
+  state.workers.push({
+    id, bytes: 0, speed: GIGABIT * (0.55 + Math.random() * 0.45),
+    segIdx: 0, segBytes: 0,
+  });
   renderWorkerRows();
 }
 
@@ -184,15 +188,50 @@ function tick(now) {
   }
 
   const n = state.workers.length;
-  const share = TOTAL / Math.max(1, n);
+  const segCount = Math.max(1, n);          // сегмент = поток
+  const segCap = TOTAL / segCount;          // ёмкость одного сегмента
   let downloaded = 0, totalSpeed = 0;
 
+  // каждый поток ведёт ОЧЕРЕДЬ сегментов: заполняет текущий до 100%,
+  // потом берёт следующий. Байты копятся в сегменте (segBytes), а не в потоке.
   state.workers.forEach(w => {
-    w.bytes += w.speed * dt;   // копится монотонно, без капа — бар не дёргается
+    const add = w.speed * dt;
+    w.bytes += add;
+    totalSpeed += add;
+    // вливаем в текущий сегмент, переполнение — в следующий
+    let room = segCap - w.segBytes;
+    let rest = add;
+    while (rest > 0 && w.segIdx < segCount) {
+      if (rest <= room) { w.segBytes += rest; rest = 0; }
+      else {
+        rest -= room;
+        w.segIdx++;
+        w.segBytes = 0;
+        room = segCap;
+      }
+    }
+    if (w.segIdx >= segCount) { w.segIdx = segCount - 1; w.segBytes = segCap; }
     downloaded += w.bytes;
-    totalSpeed += w.speed;
   });
   downloaded = Math.min(downloaded, TOTAL);
+
+  // заполненность сегмента = сумма байт потоков в нём / ёмкость.
+  // Сегменты заполняются строго по очереди: пока сегмент 0 не полон,
+  // байты более поздних сегментов в бар не попадают.
+  const segFill = new Array(segCount).fill(0);
+  state.workers.forEach(w => {
+    for (let i = 0; i <= w.segIdx; i++) {
+      const bytes = (i < w.segIdx) ? segCap : w.segBytes;
+      segFill[i] += bytes;
+    }
+  });
+  const fillsArr = segFill.map((b, i) => {
+    // очередь: сегмент i учится, только если все предыдущие полны
+    let prevFull = true;
+    for (let j = 0; j < i; j++) if (segFill[j] < segCap) { prevFull = false; break; }
+    if (!prevFull) return 0;
+    return Math.max(0, Math.min(1, b / segCap));
+  });
 
   // статистика
   const frac = downloaded / TOTAL;
@@ -206,26 +245,18 @@ function tick(now) {
     `<span class="spd">${fmtSpeed(totalSpeed)}</span>  ` +
     `<span class="eta">${eta}</span>`;
 
-  // сегментный бар: сегменты заполняются ПО ОЧЕРЕДИ по общему downloaded.
+  // сегментный бар: сегментов segCount, заполняются ПО ОЧЕРЕДИ (fillsArr).
   // Соседние ПОЛНЫЕ сегменты сливаются в общий зелёный (глобальная линия).
   const bar = document.getElementById("bar");
-  if (bar.childElementCount !== n) {
+  if (bar.childElementCount !== segCount) {
     bar.innerHTML = "";
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < segCount; i++) {
       const seg = document.createElement("div");
       seg.className = "seg";
       seg.innerHTML = `<div class="fill"></div>`;
       bar.appendChild(seg);
     }
   }
-  // последовательное заполнение: full сегментов + остаток в текущем
-  const fullSeg = Math.floor(downloaded / share);
-  const remSeg = downloaded - fullSeg * share;
-  const fillsArr = state.workers.map((w, i) => {
-    if (i < fullSeg) return 1;
-    if (i === fullSeg) return Math.min(1, remSeg / share);
-    return 0;
-  });
   [...bar.children].forEach((seg, i) => {
     const f = fillsArr[i] || 0;
     const [body] = COLORS[i % COLORS.length];
@@ -233,22 +264,22 @@ function tick(now) {
     fillEl.style.width = (f * 100) + "%";
     // слито: сегмент полон и хотя бы один сосед полон -> общий зелёный
     const leftFull = i > 0 && (fillsArr[i - 1] || 0) >= 1;
-    const rightFull = i < n - 1 && (fillsArr[i + 1] || 0) >= 1;
+    const rightFull = i < segCount - 1 && (fillsArr[i + 1] || 0) >= 1;
     const merged = f >= 1 && (leftFull || rightFull);
     fillEl.style.background = merged ? "#22c55e" : body;
     seg.style.borderRightColor =
-      (i < n - 1 && f >= 1 && (fillsArr[i + 1] || 0) >= 1)
+      (i < segCount - 1 && f >= 1 && (fillsArr[i + 1] || 0) >= 1)
         ? "#22c55e" : "";
     seg.classList.toggle("full", f >= 1);
     seg.classList.toggle("loading", f > 0 && f < 1);
   });
 
-  // строки потоков
-  const peak = Math.max(...state.workers.map(w => w.speed), 1);
+  // строки потоков: прогресс потока = его байты против честной доли файла
+  const fairShare = TOTAL / Math.max(1, n);
   [...document.getElementById("workers").children].forEach((row, i) => {
     const w = state.workers[i];
     if (!w) return;
-    const f = Math.max(0, Math.min(1, w.bytes / share));
+    const f = Math.max(0, Math.min(1, w.bytes / fairShare));
     row.querySelector(".wfill").style.width = (f * 100) + "%";
     row.querySelector(".mb").textContent = fmtBytes(w.bytes);
     row.querySelector(".sp").textContent = fmtSpeed(w.speed);
