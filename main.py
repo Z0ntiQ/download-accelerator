@@ -187,6 +187,10 @@ async def _run(args: argparse.Namespace, ctrl: _LimitCtrl) -> int:
                 total_size=info.total_size, protocol="http/1.1",
                 worker_count=args.workers, chunks=chunks)
 
+        # воркер качает по state.url; при докачке он может быть протухшим
+        # (подпись CDN с Expires) — освежаем свежим адресом из разведки
+        state.url = info.url
+
         single_full = len(state.chunks) == 1 and state.chunks[0].start == 0
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
