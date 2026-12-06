@@ -254,19 +254,28 @@ class DownloadDisplay:
     def _bar_row(self, options: ConsoleOptions) -> Text:
         """Рамка делится на сегменты по числу живых потоков.
 
-        Сегмент = свой поток: заполняется по байтам, которые скачал именно
-        этот поток (его доля файла). Потоки работают параллельно — и все
-        сегменты растут одновременно, а не по очереди.
+        Сегменты заполняются СТРОГО ПО ОЧЕРЕДИ: первый сегмент от 0 до 100%,
+        потом стартует второй и склеивается с первым, и так далее. Полная
+        мера — скачанные байты (`downloaded`), разложенные по сегментам
+        слева направо. Соседние полные сегменты сливаются в зелёную линию.
         """
         s = self._s
         width = max(8, (options.max_width or 80) - 2)
         n_seg = max(1, len(s.worker_order))
-        share = s.total / n_seg if s.total else 0  # доля файла на поток
-        fills = [
-            max(0.0, min(1.0, s.worker_bytes.get(wid, 0) / share))
-            if share else 0.0
-            for wid in s.worker_order
-        ]
+        share = s.total / n_seg if s.total else 0.0
+        if share <= 0:
+            fills = [0.0] * n_seg
+        else:
+            full = int(s.downloaded // share)   # сколько сегментов закрыто целиком
+            rem = s.downloaded - full * share   # остаток внутри текущего
+            fills = []
+            for i in range(n_seg):
+                if i < full:
+                    fills.append(1.0)
+                elif i == full:
+                    fills.append(min(1.0, rem / share))
+                else:
+                    fills.append(0.0)
         return _segmented_bar(fills, width, now_phase())
 
     def _speed_row(self) -> Text:

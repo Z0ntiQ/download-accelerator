@@ -188,10 +188,11 @@ function tick(now) {
   let downloaded = 0, totalSpeed = 0;
 
   state.workers.forEach(w => {
-    w.bytes = Math.min(share, w.bytes + w.speed * dt);
+    w.bytes += w.speed * dt;   // копится монотонно, без капа — бар не дёргается
     downloaded += w.bytes;
     totalSpeed += w.speed;
   });
+  downloaded = Math.min(downloaded, TOTAL);
 
   // статистика
   const frac = downloaded / TOTAL;
@@ -205,7 +206,7 @@ function tick(now) {
     `<span class="spd">${fmtSpeed(totalSpeed)}</span>  ` +
     `<span class="eta">${eta}</span>`;
 
-  // сегментный бар: сегмент = поток, цвет = цвет потока.
+  // сегментный бар: сегменты заполняются ПО ОЧЕРЕДИ по общему downloaded.
   // Соседние ПОЛНЫЕ сегменты сливаются в общий зелёный (глобальная линия).
   const bar = document.getElementById("bar");
   if (bar.childElementCount !== n) {
@@ -217,8 +218,14 @@ function tick(now) {
       bar.appendChild(seg);
     }
   }
-  const fillsArr = state.workers.map(w =>
-    Math.max(0, Math.min(1, w.bytes / share)));
+  // последовательное заполнение: full сегментов + остаток в текущем
+  const fullSeg = Math.floor(downloaded / share);
+  const remSeg = downloaded - fullSeg * share;
+  const fillsArr = state.workers.map((w, i) => {
+    if (i < fullSeg) return 1;
+    if (i === fullSeg) return Math.min(1, remSeg / share);
+    return 0;
+  });
   [...bar.children].forEach((seg, i) => {
     const f = fillsArr[i] || 0;
     const [body] = COLORS[i % COLORS.length];
